@@ -1832,6 +1832,95 @@ mod picker_state_tests {
     }
 
     #[test]
+    fn every_move_tab_but_collisions_scrolls_on_its_own() {
+        // Issue #43: a tall timeline left the Visual effects call settings (Disabled, Remove)
+        // below the panel's bottom edge with no way to reach them.
+        let tabs = [
+            PrimaryEditorTab::Hurtboxes,
+            PrimaryEditorTab::MotionState,
+            PrimaryEditorTab::AudioFeedback,
+            PrimaryEditorTab::Effects,
+        ];
+        let ids: Vec<_> = tabs
+            .iter()
+            .map(|tab| right_panel_tab_scroll_id(*tab).expect("tab scrolls"))
+            .collect();
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "each tab keeps its own scroll offset"
+        );
+        assert_eq!(
+            right_panel_tab_scroll_id(PrimaryEditorTab::Collisions),
+            None
+        );
+    }
+
+    /// Where a tall tab's last row ends against the side panel's bottom, with the timeline
+    /// laid out first as the app does, after asking for that row to be shown.
+    fn last_row_against_panel_bottom(scrolls: bool) -> (f32, f32) {
+        use crate::ui::TestFrame;
+        let ctx = egui::Context::default();
+        // Test frames do not advance time, so an animated scroll would never arrive.
+        ctx.all_styles_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let (mut last_row_bottom, mut panel_bottom) = (0.0, 0.0);
+        let rows = |ui: &mut Ui, last_row_bottom: &mut f32| {
+            for row in 0..40 {
+                ui.label(format!("row {row}"));
+            }
+            let last = ui.button("Remove");
+            last.scroll_to_me(Some(egui::Align::Max));
+            *last_row_bottom = last.rect.bottom();
+        };
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 360.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_test_ui(input, |ui| {
+                // What the timeline covers starts at its top edge.
+                panel_bottom = egui::Panel::bottom("scrubber")
+                    .exact_size(300.0)
+                    .show(ui, |ui| ui.label("timeline"))
+                    .response
+                    .rect
+                    .top();
+                egui::Panel::right("side").show(ui, |ui| {
+                    show_fixed_panel_contents(ui, "side_contents", |ui| {
+                        match right_panel_tab_scroll_id(PrimaryEditorTab::Effects) {
+                            Some(id) if scrolls => {
+                                right_panel_tab_scroll_area(id, ui.available_height())
+                                    .show(ui, |ui| rows(ui, &mut last_row_bottom));
+                            }
+                            _ => rows(ui, &mut last_row_bottom),
+                        }
+                    });
+                });
+            });
+        }
+        (last_row_bottom, panel_bottom)
+    }
+
+    #[test]
+    fn a_tall_tab_scrolls_to_its_last_row_under_a_tall_timeline() {
+        let (last, panel) = last_row_against_panel_bottom(true);
+        assert!(
+            last <= panel + 0.5,
+            "the last row ends at {last}, the panel at {panel}"
+        );
+        // Paired: drawn straight into the panel, as before, the row stays below its edge.
+        let (last, panel) = last_row_against_panel_bottom(false);
+        assert!(
+            last > panel + 100.0,
+            "unscrolled, the last row ends at {last}"
+        );
+    }
+
+    #[test]
     fn effects_page_timeline_is_sized_to_its_own_rows() {
         // The move pages keep every shown row; the Effects page caps them and scrolls the rest.
         assert_eq!(effects_page_timeline_rows(false, 20), 20);
@@ -2689,6 +2778,32 @@ fn effects_page_timeline_rows(effects_page: bool, shown_rows: usize) -> usize {
     } else {
         shown_rows
     }
+}
+
+/// The scroll area a move tab's editors sit in, so the bottom of the tab stays reachable when
+/// the timeline under the side panel takes most of the window. Collisions has none: it splits
+/// the panel's height between its own scrolling list and detail.
+fn right_panel_tab_scroll_id(tab: PrimaryEditorTab) -> Option<&'static str> {
+    match tab {
+        PrimaryEditorTab::Collisions => None,
+        PrimaryEditorTab::Hurtboxes => Some("right_panel_hurtboxes_scroll"),
+        PrimaryEditorTab::MotionState => Some("right_panel_motion_scroll"),
+        PrimaryEditorTab::AudioFeedback => Some("right_panel_audio_scroll"),
+        PrimaryEditorTab::Effects => Some("right_panel_effects_scroll"),
+        // Gimmicks scrolls inside its own editor; Move nodes is its own screen.
+        PrimaryEditorTab::Gimmicks | PrimaryEditorTab::Nodes => None,
+    }
+}
+
+/// That scroll area, no taller than the room left under the panel's toolbar. A scroll area is
+/// 64 points tall at least unless told otherwise, so in a short window it ran under the
+/// timeline and hid the bottom of the tab again.
+fn right_panel_tab_scroll_area(id: &'static str, room: f32) -> ScrollArea {
+    ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .min_scrolled_height(1.0)
+        .max_height(room.max(1.0))
 }
 
 /// Maximum bottom-panel height, including the playback/filter row and the small top inset.
@@ -16739,6 +16854,20 @@ impl VisionaryApp {
             return;
         }
 
+        // Every tab but Collisions scrolls as one column, so the bottom of a tab stays
+        // reachable however tall the timeline below the panel grows. Collisions splits its
+        // height between its own two scrolling lists.
+        match right_panel_tab_scroll_id(self.primary_tab) {
+            Some(id) => {
+                right_panel_tab_scroll_area(id, ui.available_height())
+                    .show(ui, |ui| self.draw_right_panel_tab(ui));
+            }
+            None => self.draw_right_panel_tab(ui),
+        }
+    }
+
+    /// The open tab's editors, under the panel's tab row and toolbar.
+    fn draw_right_panel_tab(&mut self, ui: &mut Ui) {
         if matches!(self.primary_tab, PrimaryEditorTab::Hurtboxes) {
             if self.state.selected_fighter.is_some() {
                 self.draw_hurtbox_toggle(ui);
