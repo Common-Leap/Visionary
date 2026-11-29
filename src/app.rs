@@ -5076,6 +5076,64 @@ pub(crate) struct SavedEffectsReconcile {
     pub(crate) dropped_edits: usize,
     /// Edits whose target call moved to another position and were re-anchored to it.
     reanchored_edits: usize,
+    /// Added or changed calls the script already holds, because a source sync wrote them there.
+    absorbed_edits: usize,
+}
+
+/// Two calls a source sync would write the same way: compared by value, with the graphic by
+/// hash and the disabled flag (which the writer never writes) left out.
+fn same_script_call(a: &crate::data::EffectCall, b: &crate::data::EffectCall) -> bool {
+    let (a, mut b) = (a.clone().normalized_timing(), b.clone().normalized_timing());
+    if effect_name_hash(&a.effect_name) != effect_name_hash(&b.effect_name) {
+        return false;
+    }
+    b.effect_name = a.effect_name.clone();
+    effect_source_values_match(&a, &b)
+}
+
+/// Which saved edits the script already holds.
+///
+/// A source sync writes added calls and value edits into the user's file and keeps the edits, so
+/// live rules still compare against the game's own calls for the rest of the session. Loaded
+/// again from that file, the script lists those calls itself, and applying the edits on top added
+/// every synced call a second time — and the next sync wrote the copy, one more per reload. An
+/// edit is held by the script when the script lists its call more often than the saved list's
+/// untouched script calls do. A disabled call never counts: the writer leaves removals alone.
+fn edits_already_in_script(
+    pristine: &[crate::data::EffectCall],
+    full: &[crate::data::EffectCall],
+    edits: &[crate::data::EffectCallEdit],
+) -> Vec<bool> {
+    let is_add =
+        |edit: &crate::data::EffectCallEdit| matches!(edit.op, crate::data::EffectCallOp::Add(_));
+    let adds = edits.iter().filter(|edit| is_add(edit)).count();
+    let script_len = full.len().saturating_sub(adds);
+    let mut claimed = vec![false; pristine.len()];
+    let mut claim = |call: &crate::data::EffectCall| {
+        let found =
+            (0..pristine.len()).find(|&i| !claimed[i] && same_script_call(&pristine[i], call));
+        if let Some(i) = found {
+            claimed[i] = true;
+        }
+        found.is_some()
+    };
+    for (index, call) in full[..script_len].iter().enumerate() {
+        if !edits
+            .iter()
+            .any(|edit| edit.index == index && !is_add(edit))
+        {
+            claim(call);
+        }
+    }
+    edits
+        .iter()
+        .map(|edit| match &edit.op {
+            crate::data::EffectCallOp::Modify(call) | crate::data::EffectCallOp::Add(call) => {
+                !call.disabled && claim(call)
+            }
+            crate::data::EffectCallOp::Remove => false,
+        })
+        .collect()
 }
 
 /// A move's saved effect edits, checked against the script as it is now.
@@ -5101,8 +5159,59 @@ pub(crate) fn reconcile_saved_effects(
     SavedEffectsReconcile,
 ) {
     let mut report = SavedEffectsReconcile::default();
+    let edits = edits.unwrap_or_default();
+    let mut kept = anchor_saved_effect_edits(pristine, edits.iter(), &mut report);
+    let adds = kept
+        .iter()
+        .filter(|edit| matches!(edit.op, crate::data::EffectCallOp::Add(_)))
+        .count();
+    if let Some(full) = full {
+        let current = report.dropped_edits == 0
+            && report.reanchored_edits == 0
+            && full.len() == pristine.len() + adds
+            && pristine.iter().enumerate().all(|(index, call)| {
+                kept.iter().any(|edit| {
+                    edit.index == index && !matches!(edit.op, crate::data::EffectCallOp::Add(_))
+                }) || effect_call_identity(&full[index]) == effect_call_identity(call)
+            });
+        if current {
+            let calls = full
+                .iter()
+                .cloned()
+                .map(crate::data::EffectCall::normalized_timing)
+                .collect();
+            return (calls, kept, report);
+        }
+        report = SavedEffectsReconcile {
+            stale_full: true,
+            ..Default::default()
+        };
+        let held = edits_already_in_script(pristine, full, edits);
+        report.absorbed_edits = held.iter().filter(|held| **held).count();
+        let left = edits.iter().zip(&held).filter(|(_, held)| !**held);
+        kept = anchor_saved_effect_edits(pristine, left.map(|(edit, _)| edit), &mut report);
+        // Added calls follow the script's own, so their records name the place they now have.
+        let mut next = pristine.len();
+        for edit in &mut kept {
+            if matches!(edit.op, crate::data::EffectCallOp::Add(_)) {
+                edit.index = next;
+                next += 1;
+            }
+        }
+    }
+    let calls = materialize_effect_calls(pristine, Some(&kept));
+    (calls, kept, report)
+}
+
+/// Point each saved edit at its call in `pristine`: kept where it is, re-anchored when the script
+/// moved its call, dropped when the call is gone. Added calls have no script call to find.
+fn anchor_saved_effect_edits<'a>(
+    pristine: &[crate::data::EffectCall],
+    edits: impl Iterator<Item = &'a crate::data::EffectCallEdit>,
+    report: &mut SavedEffectsReconcile,
+) -> Vec<crate::data::EffectCallEdit> {
     let mut kept: Vec<crate::data::EffectCallEdit> = Vec::new();
-    for edit in edits.unwrap_or_default() {
+    for edit in edits {
         let targets_script = !matches!(edit.op, crate::data::EffectCallOp::Add(_));
         let Some(was) = edit.pristine.as_ref().filter(|_| targets_script) else {
             kept.push(edit.clone());
@@ -5131,31 +5240,7 @@ pub(crate) fn reconcile_saved_effects(
             _ => report.dropped_edits += 1,
         }
     }
-    let adds = kept
-        .iter()
-        .filter(|edit| matches!(edit.op, crate::data::EffectCallOp::Add(_)))
-        .count();
-    if let Some(full) = full {
-        let current = report.dropped_edits == 0
-            && report.reanchored_edits == 0
-            && full.len() == pristine.len() + adds
-            && pristine.iter().enumerate().all(|(index, call)| {
-                kept.iter().any(|edit| {
-                    edit.index == index && !matches!(edit.op, crate::data::EffectCallOp::Add(_))
-                }) || effect_call_identity(&full[index]) == effect_call_identity(call)
-            });
-        if current {
-            let calls = full
-                .iter()
-                .cloned()
-                .map(crate::data::EffectCall::normalized_timing)
-                .collect();
-            return (calls, kept, report);
-        }
-        report.stale_full = true;
-    }
-    let calls = materialize_effect_calls(pristine, Some(&kept));
-    (calls, kept, report)
+    kept
 }
 
 fn has_raw_effect_name(call: &crate::data::EffectCall) -> bool {
@@ -23158,6 +23243,7 @@ impl VisionaryApp {
                 }
 
                 let mut duplicate: Option<crate::data::EffectCall> = None;
+                let mut remove = false;
                 ui.horizontal(|ui| {
                     if pristine.is_some() && ui.small_button("Reset to original").clicked() {
                         self.pending_capture = None;
@@ -23181,8 +23267,18 @@ impl VisionaryApp {
                     {
                         duplicate = self.state.effects.get(i).cloned();
                     }
+                    remove = ui
+                        .small_button("Remove")
+                        .on_hover_text(
+                            "Delete this effect call from the move. A call the script has is \
+                             stopped in game and on export; Reset to original brings it back.",
+                        )
+                        .clicked();
                 });
-                if let Some(mut call) = duplicate {
+                if remove {
+                    // The call is gone or disabled, so this frame's field edits have no call left.
+                    self.delete_effect_call(i);
+                } else if let Some(mut call) = duplicate {
                     self.pending_capture = None;
                     // A duplicate is a brand-new (authored) call, never a modify of pristine.
                     call.disabled = false;
@@ -23206,7 +23302,7 @@ impl VisionaryApp {
                     self.state.selected_effect_call = Some(new_idx);
                     self.push_effect_rules();
                 }
-                if changed {
+                if changed && !remove {
                     self.record_effect_call_edit(i);
                     self.push_effect_rules();
                     if respawn_needed {
@@ -27107,12 +27203,19 @@ impl VisionaryApp {
                 }
             }
             let mut parts = Vec::new();
-            if report.stale_full {
+            // A list the script outgrew by its own synced edits is not an older version of it.
+            if report.stale_full && report.absorbed_edits == 0 {
                 parts.push(
                     "the saved effect list for this move was made against an older version of \
                      its script, so the script's effects are shown with your edits reapplied"
                         .to_string(),
                 );
+            }
+            if report.absorbed_edits > 0 {
+                parts.push(format!(
+                    "{} effect edit(s) are already in the script, so they were not applied again",
+                    report.absorbed_edits
+                ));
             }
             if report.reanchored_edits > 0 {
                 parts.push(format!(
@@ -39714,20 +39817,26 @@ impl VisionaryApp {
             self.push_effect_rules();
             return;
         }
-        let is_added = i >= self.state.effects_pristine.len();
+        Self::remove_effect_call_from(&mut self.state, &mv, i);
+        self.push_effect_rules();
+    }
+
+    /// The edit-record half of [`Self::delete_effect_call`] for a move without effect blocks.
+    fn remove_effect_call_from(state: &mut crate::data::AppState, mv: &str, i: usize) {
+        let is_added = i >= state.effects_pristine.len();
         if is_added {
-            self.state.effects.remove(i);
-            let edits = self.state.effect_call_edits.entry(mv.clone()).or_default();
+            state.effects.remove(i);
+            let edits = state.effect_call_edits.entry(mv.to_string()).or_default();
             edits.retain(|e| e.index != i);
             for e in edits.iter_mut() {
                 if e.index > i {
                     e.index -= 1;
                 }
             }
-            self.state.selected_effect_call = None;
+            state.selected_effect_call = None;
         } else {
-            let pristine_call = self.state.effects_pristine.get(i).cloned();
-            let edits = self.state.effect_call_edits.entry(mv.clone()).or_default();
+            let pristine_call = state.effects_pristine.get(i).cloned();
+            let edits = state.effect_call_edits.entry(mv.to_string()).or_default();
             if let Some(e) = edits.iter_mut().find(|e| e.index == i) {
                 e.op = crate::data::EffectCallOp::Remove;
                 if let Some(p) = pristine_call {
@@ -39740,14 +39849,16 @@ impl VisionaryApp {
                     pristine: pristine_call,
                 });
             }
-            // Rebuild so the Remove op takes effect (script spawn becomes disabled).
-            self.apply_effect_call_edits_to_current();
-            self.state.selected_effect_call = None;
+            // Shown the way the Remove op replays it. Rebuilding from the saved list instead
+            // showed that list again, which did not have the call disabled yet.
+            if let Some(call) = state.effects.get_mut(i) {
+                call.disabled = true;
+            }
+            state.selected_effect_call = None;
         }
-        self.state
+        state
             .effect_call_full
-            .insert(mv, self.state.effects.clone());
-        self.push_effect_rules();
+            .insert(mv.to_string(), state.effects.clone());
     }
 
     /// Rebuild and push the current move's effect spawn rules: PER-SPAWN and frame/motion
@@ -59730,6 +59841,208 @@ mod saved_effect_tests {
         assert_eq!(calls[1].scale, 2.0);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].index, 1);
+    }
+
+    const ONE_CALL_SOURCE: &str = "unsafe extern \"C\" fn effect_attackhi4(agent: &mut L2CAgentBase) {\n    frame(agent.lua_state_agent, 3.0);\n    if macros::is_excute(agent) {\n        macros::EFFECT(agent, Hash40::new(\"blizzard\"), Hash40::new(\"top\"), 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, false);\n    }\n}\n";
+
+    fn parsed(source: &str) -> Vec<EffectCall> {
+        crate::acmd::parse_effect_script(source)
+            .to_effect_calls()
+            .into_iter()
+            .map(EffectCall::normalized_timing)
+            .collect()
+    }
+
+    fn added(index: usize, call: EffectCall) -> EffectCallEdit {
+        EffectCallEdit {
+            index,
+            op: EffectCallOp::Add(call),
+            pristine: None,
+        }
+    }
+
+    fn names(calls: &[EffectCall]) -> Vec<(&str, u32)> {
+        calls
+            .iter()
+            .map(|call| (call.effect_name.as_str(), call.active_start))
+            .collect()
+    }
+
+    /// dbs's report: one blizzard, then ten smash bombs on frame 17. Each source sync wrote the
+    /// added bomb into the file, each reload from the file applied the saved Add on top of the
+    /// bomb the file now had, and the next sync wrote that copy too.
+    #[test]
+    fn a_synced_added_call_is_not_added_again_when_the_move_reloads_from_source() {
+        let native = parsed(ONE_CALL_SOURCE);
+        let bomb = call("sys_bomb", 17);
+        let mut edits = vec![added(1, bomb.clone())];
+        let mut full = vec![native[0].clone(), bomb.clone()];
+        let mut source = ONE_CALL_SOURCE.to_string();
+        let mut source_pristine = native.clone();
+        for cycle in 0..3 {
+            // Sync: the editor list goes into the file.
+            let (written, report) =
+                crate::acmd_src::rewrite_effect_calls(&source, "test", &source_pristine, &full)
+                    .unwrap();
+            assert!(report.skipped.is_empty(), "cycle {cycle}: {report:?}");
+            source = written;
+            // Reload from the file.
+            source_pristine = parsed(&source);
+            let (calls, kept, report) =
+                reconcile_saved_effects(&source_pristine, Some(&full), Some(&edits));
+            assert_eq!(
+                names(&calls),
+                [("blizzard", 3), ("sys_bomb", 17)],
+                "cycle {cycle}: {source}"
+            );
+            if cycle == 0 {
+                assert_eq!(report.absorbed_edits, 1);
+            }
+            assert!(kept.is_empty(), "the bomb is the script's own call now");
+            assert_eq!(source_pristine.len(), 2, "cycle {cycle}: {source}");
+            edits = kept;
+            full = calls;
+        }
+    }
+
+    /// The pair of the test above: an added copy the script does not hold is still added, whether
+    /// the saved list is current (a Duplicate not synced yet) or the script changed under it.
+    #[test]
+    fn an_added_call_the_script_does_not_hold_is_still_added() {
+        let native = parsed(ONE_CALL_SOURCE);
+        let copy = native[0].clone();
+        let edits = vec![added(1, copy.clone())];
+        let full = vec![native[0].clone(), copy.clone()];
+        let (calls, kept, report) = reconcile_saved_effects(&native, Some(&full), Some(&edits));
+        assert_eq!(report, SavedEffectsReconcile::default());
+        assert_eq!(names(&calls), [("blizzard", 3), ("blizzard", 3)]);
+        assert_eq!(kept.len(), 1);
+
+        // The user's own source gained a call of its own; the duplicate is not in it.
+        let grown = vec![native[0].clone(), call("sys_smoke", 9)];
+        let (calls, kept, report) = reconcile_saved_effects(&grown, Some(&full), Some(&edits));
+        assert!(report.stale_full);
+        assert_eq!(report.absorbed_edits, 0);
+        assert_eq!(
+            names(&calls),
+            [("blizzard", 3), ("sys_smoke", 9), ("blizzard", 3)]
+        );
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].index, 2, "the add names the place it now has");
+
+        // A disabled add is never written, so a script call equal to it is not it.
+        let mut off = call("sys_smoke", 9);
+        off.disabled = true;
+        let edits = vec![added(1, off.clone())];
+        let full = vec![native[0].clone(), off];
+        let (calls, kept, _) = reconcile_saved_effects(&grown, Some(&full), Some(&edits));
+        assert_eq!(calls.len(), 3);
+        assert!(calls[2].disabled);
+        assert_eq!(kept.len(), 1);
+    }
+
+    /// A project saved while the bug ran: the source already holds the copies earlier reloads
+    /// made, the saved list shows them all, and one Add is left. Reloading keeps what is there
+    /// instead of adding one more; the extras are removed by hand.
+    #[test]
+    fn a_project_already_holding_copies_stops_multiplying() {
+        let blizzard = parsed(ONE_CALL_SOURCE).remove(0);
+        let bomb = call("sys_bomb", 17);
+        let mut source = vec![blizzard.clone()];
+        source.extend(std::iter::repeat_n(bomb.clone(), 10));
+        let full = source.clone();
+        let edits = vec![added(1, bomb.clone())];
+        let (calls, kept, report) = reconcile_saved_effects(&source, Some(&full), Some(&edits));
+        assert_eq!(calls.len(), 11);
+        assert!(kept.is_empty());
+        assert_eq!(report.absorbed_edits, 1);
+        let (again, _, report) = reconcile_saved_effects(&source, Some(&calls), Some(&kept));
+        assert_eq!(again.len(), 11);
+        assert_eq!(report, SavedEffectsReconcile::default());
+
+        // Saved before that last sync: the file has one copy fewer, and the add is still owed.
+        let short = &source[..10];
+        let (calls, kept, _) = reconcile_saved_effects(short, Some(&full), Some(&edits));
+        assert_eq!(calls.len(), 11);
+        assert_eq!(kept.len(), 1);
+    }
+
+    /// Two identical calls on frame 5; the first was moved to frame 8 and synced. Reapplying the
+    /// move on reload landed on the twin still at frame 5, and the next sync moved that one too.
+    #[test]
+    fn a_synced_retime_does_not_move_the_identical_call_beside_it() {
+        let moved = call("sys_spark", 8);
+        let edits = vec![EffectCallEdit {
+            index: 0,
+            op: EffectCallOp::Modify(moved.clone()),
+            pristine: Some(call("sys_spark", 5)),
+        }];
+        let full = vec![moved.clone(), call("sys_spark", 5)];
+        for source in [
+            vec![call("sys_spark", 5), moved.clone()],
+            vec![moved.clone(), call("sys_spark", 5)],
+        ] {
+            let (calls, kept, report) = reconcile_saved_effects(&source, Some(&full), Some(&edits));
+            let mut frames: Vec<u32> = calls.iter().map(|c| c.active_start).collect();
+            frames.sort_unstable();
+            assert_eq!(frames, [5, 8], "{report:?}");
+            assert!(kept.is_empty(), "the move is the script's own now");
+        }
+
+        // Not synced yet: the script still has both on frame 5, and the move still applies.
+        let native = vec![call("sys_spark", 5), call("sys_spark", 5)];
+        let (calls, kept, _) = reconcile_saved_effects(&native, Some(&full), Some(&edits));
+        assert_eq!(names(&calls), [("sys_spark", 8), ("sys_spark", 5)]);
+        assert_eq!(kept.len(), 1);
+    }
+
+    /// The Remove button: a script call is shown disabled at once and comes back disabled from the
+    /// saved record, and an added call is taken out with the adds after it renumbered.
+    #[test]
+    fn removing_an_effect_call_shows_and_saves_it_removed() {
+        let mv = "mario/attack_hi4";
+        let mut tuned = call("b", 5);
+        tuned.scale = 2.0;
+        let mut state = crate::data::AppState {
+            effects_pristine: vec![call("a", 1), call("b", 5)],
+            effects: vec![call("a", 1), tuned.clone(), call("x", 9), call("y", 12)],
+            ..Default::default()
+        };
+        state.effect_call_edits.insert(
+            mv.into(),
+            vec![
+                EffectCallEdit {
+                    index: 1,
+                    op: EffectCallOp::Modify(tuned),
+                    pristine: Some(call("b", 5)),
+                },
+                added(2, call("x", 9)),
+                added(3, call("y", 12)),
+            ],
+        );
+        state
+            .effect_call_full
+            .insert(mv.into(), state.effects.clone());
+
+        VisionaryApp::remove_effect_call_from(&mut state, mv, 0);
+        assert!(state.effects[0].disabled, "shown removed at once");
+        VisionaryApp::remove_effect_call_from(&mut state, mv, 2);
+        assert_eq!(names(&state.effects), [("a", 1), ("b", 5), ("y", 12)]);
+        let edits = &state.effect_call_edits[mv];
+        assert!(edits
+            .iter()
+            .any(|e| e.index == 2 && matches!(e.op, EffectCallOp::Add(_))));
+
+        let (calls, _, report) = reconcile_saved_effects(
+            &state.effects_pristine,
+            state.effect_call_full.get(mv),
+            Some(edits),
+        );
+        assert_eq!(report, SavedEffectsReconcile::default());
+        assert!(calls[0].disabled, "comes back removed");
+        assert!(!calls[1].disabled);
+        assert_eq!(calls[1].scale, 2.0);
+        assert_eq!(names(&calls), [("a", 1), ("b", 5), ("y", 12)]);
     }
 
     #[test]
