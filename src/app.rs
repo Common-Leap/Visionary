@@ -209,11 +209,30 @@ fn hitboxes_in_source_order(
     ordered
 }
 
+#[cfg(test)]
 fn effect_calls_in_source_order(
     source: &[crate::data::EffectCall],
     pristine: &[crate::data::EffectCall],
     edited: &[crate::data::EffectCall],
 ) -> Result<Vec<crate::data::EffectCall>, String> {
+    Ok(
+        effect_call_owners_in_source_order(source, pristine, edited, &[])?
+            .into_iter()
+            .map(|index| edited[index].clone().normalized_timing())
+            .collect(),
+    )
+}
+
+/// Which editor call each source call is, in source order, then the added calls.
+///
+/// `removed` marks (by editor index) script calls the user removed: one the source no longer has
+/// was taken out by an earlier sync, so it is left out rather than refused.
+fn effect_call_owners_in_source_order(
+    source: &[crate::data::EffectCall],
+    pristine: &[crate::data::EffectCall],
+    edited: &[crate::data::EffectCall],
+    removed: &[bool],
+) -> Result<Vec<usize>, String> {
     let source: Vec<_> = source
         .iter()
         .cloned()
@@ -241,11 +260,7 @@ fn effect_calls_in_source_order(
             .zip(&pristine)
             .all(|(source_call, before)| effect_source_values_match(source_call, before))
     {
-        let mut ordered = edited.clone();
-        for call in &mut ordered {
-            call.normalize_timing();
-        }
-        return Ok(ordered);
+        return Ok((0..edited.len()).collect());
     }
 
     for source_call in &source {
@@ -295,20 +310,23 @@ fn effect_calls_in_source_order(
             ));
         }
         used[index] = true;
-        ordered.push(edited[index].clone());
+        ordered.push(index);
     }
 
     // Calls beyond the pristine list are editor-authored additions. The source writer expects
     // them after the existing source calls so it can use its conservative insertion path.
-    for (index, call) in edited.iter().enumerate() {
-        if !used[index] {
+    for (index, used) in used.iter().enumerate() {
+        if !used {
             if index < pristine.len() {
+                if removed.get(index).copied().unwrap_or(false) {
+                    continue;
+                }
                 return Err(format!(
                     "editor effect #{} has no matching source call",
                     index + 1
                 ));
             }
-            ordered.push(call.clone());
+            ordered.push(index);
         }
     }
     Ok(ordered)
@@ -5272,7 +5290,8 @@ fn same_script_call(a: &crate::data::EffectCall, b: &crate::data::EffectCall) ->
 /// again from that file, the script lists those calls itself, and applying the edits on top added
 /// every synced call a second time — and the next sync wrote the copy, one more per reload. An
 /// edit is held by the script when the script lists its call more often than the saved list's
-/// untouched script calls do. A disabled call never counts: the writer leaves removals alone.
+/// untouched script calls do. A disabled call never counts, and a removal is held once the script
+/// has no copy of its call left over.
 fn edits_already_in_script(
     pristine: &[crate::data::EffectCall],
     full: &[crate::data::EffectCall],
@@ -5299,7 +5318,7 @@ fn edits_already_in_script(
             claim(call);
         }
     }
-    edits
+    let mut held: Vec<bool> = edits
         .iter()
         .map(|edit| match &edit.op {
             crate::data::EffectCallOp::Modify(call) | crate::data::EffectCallOp::Add(call) => {
@@ -5307,7 +5326,17 @@ fn edits_already_in_script(
             }
             crate::data::EffectCallOp::Remove => false,
         })
-        .collect()
+        .collect();
+    // A removed call the script still lists is still to be removed. One it no longer lists was
+    // taken out of the file by a sync, and removing it again would hit an identical copy.
+    for (edit, held) in edits.iter().zip(&mut held) {
+        if matches!(edit.op, crate::data::EffectCallOp::Remove) {
+            if let Some(call) = edit.pristine.as_ref().or_else(|| full.get(edit.index)) {
+                *held = !claim(call);
+            }
+        }
+    }
+    held
 }
 
 /// A move's saved effect edits, checked against the script as it is now.
@@ -5793,6 +5822,9 @@ pub struct VisionaryApp {
     /// Persistent viewport preference; it remains true across fighters even when a fighter has
     /// no parameter data, while the checkbox itself is disabled for that fighter.
     show_hurtboxes: bool,
+    /// Removed script effect calls a sync has already taken out of the linked source, by move:
+    /// the source has no line left to bring back, so Restore leaves them out.
+    synced_effect_removals: HashMap<String, std::collections::BTreeSet<usize>>,
     /// Persistent viewport preference: apply `model.nuhlpb` to the mesh and the overlay.
     helper_bones: bool,
     /// Application preferences edited in the Settings window.
@@ -6596,6 +6628,7 @@ impl VisionaryApp {
             loaded_skeleton_bones: Vec::new(),
             hurtbox_warnings: Vec::new(),
             show_hurtboxes: load_hurtbox_visibility(),
+            synced_effect_removals: HashMap::new(),
             helper_bones: load_helper_bones(),
             preferences,
             preferences_unsaved: false,
@@ -9815,15 +9848,49 @@ impl VisionaryApp {
                     return;
                 }
             };
-        let source_effects = match effect_calls_in_source_order(
+        // Removed script calls are taken out of the source in a pass of their own. The value pass
+        // sees them as they stand in the source, so a removal is not a refused structural edit.
+        let removed: Vec<bool> = {
+            let edits = self
+                .current_move_key()
+                .and_then(|key| self.state.effect_call_edits.get(&key));
+            (0..self.state.effects.len())
+                .map(|index| {
+                    edits.is_some_and(|edits| {
+                        edits.iter().any(|edit| {
+                            edit.index == index
+                                && matches!(edit.op, crate::data::EffectCallOp::Remove)
+                        })
+                    })
+                })
+                .collect()
+        };
+        let (source_effects, source_removals) = match effect_call_owners_in_source_order(
             &source_effects_pristine,
             &self.state.effects_pristine,
             &self.state.effects,
+            &removed,
         ) {
-            Ok(ordered) => Some(ordered),
+            Ok(owners) => {
+                let calls = owners
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &index)| match source_effects_pristine.get(at) {
+                        Some(in_source) if removed[index] => in_source.clone(),
+                        _ => self.state.effects[index].clone().normalized_timing(),
+                    })
+                    .collect::<Vec<_>>();
+                let removals = owners
+                    .iter()
+                    .zip(&source_effects_pristine)
+                    .filter(|(&index, _)| removed[index])
+                    .map(|(_, in_source)| in_source.clone())
+                    .collect::<Vec<_>>();
+                (Some(calls), removals)
+            }
             Err(error) => {
                 notes.push(error);
-                None
+                (None, Vec::new())
             }
         };
 
@@ -9840,6 +9907,33 @@ impl VisionaryApp {
             ran = true;
             if let Some(edited_effects) = source_effects.as_deref() {
                 sync!(sync_effect_calls(&source_effects_pristine, edited_effects));
+                if !source_removals.is_empty() {
+                    refresh_acmd_index(&mut index, &mut notes);
+                    match crate::acmd_src::sync_effect_removals(
+                        &index,
+                        &fighter,
+                        &move_name,
+                        &source_removals,
+                    ) {
+                        Ok(report) => {
+                            if report.changed == source_removals.len() {
+                                if let Some(key) = self.current_move_key() {
+                                    self.synced_effect_removals.entry(key).or_default().extend(
+                                        removed
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, removed)| **removed)
+                                            .map(|(index, _)| index),
+                                    );
+                                }
+                            }
+                            changed += report.changed;
+                            files.extend(report.files);
+                            notes.extend(report.skipped);
+                        }
+                        Err(e) => notes.push(e.to_string()),
+                    }
+                }
             }
             // An effect value can change the byte length of its function. Re-index before
             // the game passes, or a stale span truncates the game body when both live in
@@ -13732,6 +13826,9 @@ impl VisionaryApp {
     /// Weapon swing trails out at the playhead: each trail call's blade, sampled four times a
     /// frame over the frames the trail covers, ending where the move turned it off.
     fn preview_trails(&self, frame: &eframe::Frame) -> Vec<crate::preview_trail::TrailDraw> {
+        if !self.preview_shows(TimelineCategory::Effects) {
+            return Vec::new();
+        }
         let calls: Vec<&crate::data::EffectCall> = self
             .state
             .effects
@@ -14922,6 +15019,9 @@ impl VisionaryApp {
         frame: &eframe::Frame,
         objects: &[crate::article_preview::PlacedObject],
     ) -> Vec<crate::vfx_preview::EffectDraw> {
+        if !self.preview_shows(TimelineCategory::Effects) {
+            return Vec::new();
+        }
         let frame_num = self.state.current_frame;
         let clock = MoveClock::new(&self.state.script);
         let Some(wgpu_state) = frame.wgpu_render_state() else {
@@ -15602,7 +15702,10 @@ impl VisionaryApp {
 
                     // Parameter-defined hurtboxes sit underneath editable collision geometry,
                     // so attacks, grabs, wind areas, and effect markers remain easy to select.
+                    let collisions_shown = self.preview_shows(TimelineCategory::Collisions);
+                    let effects_shown = self.preview_shows(TimelineCategory::Effects);
                     if self.show_hurtboxes
+                        && self.preview_shows(TimelineCategory::Hurtboxes)
                         && self.open_article.is_none()
                         && self.hurtbox_volumes.iter().any(|volume| {
                             matches!(volume.shape, crate::data::HurtboxShape::Capsule)
@@ -15703,7 +15806,10 @@ impl VisionaryApp {
                     // Each object's own hitboxes, on the object's bones. When an article script
                     // is open directly, `self.state.hitboxes` below draws its live editable
                     // hitboxes on the article's bones instead.
-                    for object in objects.iter().filter(|_| self.open_article.is_none()) {
+                    for object in objects
+                        .iter()
+                        .filter(|_| collisions_shown && self.open_article.is_none())
+                    {
                         let bones = crate::article_preview::object_bones(object);
                         let (obj_scale, facing, _) =
                             object.placement.to_scale_rotation_translation();
@@ -15790,7 +15896,13 @@ impl VisionaryApp {
                         }
                     }
 
-                    for (hitbox_index, hb) in self.state.hitboxes.iter().enumerate() {
+                    for (hitbox_index, hb) in self
+                        .state
+                        .hitboxes
+                        .iter()
+                        .enumerate()
+                        .filter(|_| collisions_shown)
+                    {
                         // `ATTACK_ABS` has no volume and no bone to hang one on. Its size
                         // and offsets are zero because the call has no such arguments, so
                         // drawing it would put a dot at the model's origin that looks like
@@ -15987,7 +16099,7 @@ impl VisionaryApp {
                     let click_pos = viewport_pick_position(&response)
                         .filter(|p| !toolbar_rect.is_some_and(|r| r.contains(*p)));
                     let mut best_hitbox_pick: Option<(usize, f32)> = None;
-                    if let Some(cp) = click_pos {
+                    if let Some(cp) = click_pos.filter(|_| collisions_shown) {
                         for (i, hb) in self.state.hitboxes.iter().enumerate() {
                             if hb.category == crate::data::CAT_ABS
                                 || hb.category == crate::data::CAT_ATTACK_FP
@@ -16058,7 +16170,7 @@ impl VisionaryApp {
                     // parameter geometry and must remain easy to select.
                     let mut best_hurtbox_pick: Option<(usize, f32)> = None;
                     if let Some(cp) = click_pos {
-                        if self.show_hurtboxes {
+                        if self.show_hurtboxes && self.preview_shows(TimelineCategory::Hurtboxes) {
                             let events = self.state.script.to_hurtbox_events();
                             for (volume_index, _status) in hurtbox_render_descriptors(
                                 &self.hurtbox_volumes,
@@ -16107,9 +16219,15 @@ impl VisionaryApp {
                     } else {
                         rs.joint_matrices_at(animation_frame)
                     };
-                    // Effect spawn markers: blue circles at bone position + script offset.
+                    // Effects are picked where they spawn: bone position + script offset.
                     let mut best_pick: Option<(usize, f32)> = None;
-                    for (i, ec) in self.state.effects.iter().enumerate() {
+                    for (i, ec) in self
+                        .state
+                        .effects
+                        .iter()
+                        .enumerate()
+                        .filter(|_| effects_shown)
+                    {
                         if is_null_effect_sentinel(ec) {
                             continue;
                         }
@@ -16165,42 +16283,6 @@ impl VisionaryApp {
                             .world_radius_to_screen(world_pos, ec.scale.max(0.4), rect)
                             .unwrap_or(ec.scale * 4.0)
                             .clamp(5.0, 120.0);
-
-                        let selected = self.state.selected_effect_call == Some(i);
-                        let blue = if selected {
-                            egui::Color32::from_rgb(120, 190, 255)
-                        } else {
-                            egui::Color32::from_rgb(60, 130, 235)
-                        };
-                        let fill = egui::Color32::from_rgba_unmultiplied(
-                            blue.r(),
-                            blue.g(),
-                            blue.b(),
-                            if selected { 55 } else { 28 },
-                        );
-                        let stroke_w = if selected { 2.5 } else { 1.5 };
-                        // The effect itself is drawn now; its marker only shows when it is the
-                        // one selected or under the pointer, and stays clickable either way.
-                        let hovered = response
-                            .hover_pos()
-                            .is_some_and(|p| p.distance(screen_pos) <= radius.max(12.0));
-                        if selected || hovered {
-                            ui.painter().circle(
-                                screen_pos,
-                                radius,
-                                fill,
-                                egui::Stroke::new(stroke_w, blue),
-                            );
-                            // Crosshair dot at the exact spawn point
-                            ui.painter().circle_filled(screen_pos, 2.0, blue);
-                            ui.painter().text(
-                                screen_pos + egui::vec2(radius + 3.0, -radius * 0.5),
-                                egui::Align2::LEFT_CENTER,
-                                &ec.effect_name,
-                                egui::FontId::monospace(9.0),
-                                blue,
-                            );
-                        }
 
                         if let Some(cp) = click_pos {
                             let d = cp.distance(screen_pos);
@@ -21999,11 +22081,13 @@ impl VisionaryApp {
             ui.colored_label(egui::Color32::GRAY, "This move hasn't loaded yet")
                 .on_hover_text("Use Move > Retry source to load it.");
         } else {
+            let removed = self.removed_effect_calls();
             let visible: Vec<usize> = self
                 .state
                 .effects
                 .iter()
                 .enumerate()
+                .filter(|(i, _)| !removed.contains(i))
                 .filter(|(_, e)| {
                     if self.state.show_all_effect_calls {
                         return true;
@@ -22024,6 +22108,7 @@ impl VisionaryApp {
                 ui.colored_label(egui::Color32::GRAY, "No effects on this frame");
             } else {
                 let mut change_look: Option<String> = None;
+                let mut to_delete: Option<usize> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("effects_list")
                     .max_height(180.0)
@@ -22118,12 +22203,31 @@ impl VisionaryApp {
                                 {
                                     change_look = Some(effect.effect_name.clone());
                                 }
+                                if ui
+                                    .small_button("🗑")
+                                    .on_hover_text("Delete this effect call")
+                                    .clicked()
+                                {
+                                    to_delete = Some(i);
+                                }
                             });
                         }
                     });
                 if let Some(name) = change_look {
                     self.open_effect_for_editing(&name);
                 }
+                if let Some(i) = to_delete {
+                    self.delete_effect_call(i);
+                }
+            }
+            let restorable = self.restorable_effect_calls().len();
+            if restorable > 0
+                && ui
+                    .small_button(format!("Restore removed ({restorable})"))
+                    .on_hover_text("Bring back the script's effect calls deleted from this move")
+                    .clicked()
+            {
+                self.restore_removed_effect_calls();
             }
 
             // Two buttons rather than one with a picker: a spawn and a colour command share
@@ -23431,7 +23535,6 @@ impl VisionaryApp {
                 }
 
                 let mut duplicate: Option<crate::data::EffectCall> = None;
-                let mut remove = false;
                 ui.horizontal(|ui| {
                     if pristine.is_some() && ui.small_button("Reset to original").clicked() {
                         self.pending_capture = None;
@@ -23455,18 +23558,8 @@ impl VisionaryApp {
                     {
                         duplicate = self.state.effects.get(i).cloned();
                     }
-                    remove = ui
-                        .small_button("Remove")
-                        .on_hover_text(
-                            "Delete this effect call from the move. A call the script has is \
-                             stopped in game and on export; Reset to original brings it back.",
-                        )
-                        .clicked();
                 });
-                if remove {
-                    // The call is gone or disabled, so this frame's field edits have no call left.
-                    self.delete_effect_call(i);
-                } else if let Some(mut call) = duplicate {
+                if let Some(mut call) = duplicate {
                     self.pending_capture = None;
                     // A duplicate is a brand-new (authored) call, never a modify of pristine.
                     call.disabled = false;
@@ -23490,7 +23583,7 @@ impl VisionaryApp {
                     self.state.selected_effect_call = Some(new_idx);
                     self.push_effect_rules();
                 }
-                if changed && !remove {
+                if changed {
                     self.record_effect_call_edit(i);
                     self.push_effect_rules();
                     if respawn_needed {
@@ -27366,6 +27459,8 @@ impl VisionaryApp {
             false => HashMap::new(),
         };
         resolve_raw_effect_names(&mut self.state.effects_pristine, &names);
+        // Read again, the script no longer has the calls a sync took out.
+        self.synced_effect_removals.remove(&mv);
         let (mut effects, kept, report) = reconcile_saved_effects(
             &self.state.effects_pristine,
             self.state.effect_call_full.get(&mv),
@@ -40009,6 +40104,60 @@ impl VisionaryApp {
         self.push_effect_rules();
     }
 
+    /// The open move's script calls the user deleted: kept in the list so indices stay put, but
+    /// not shown in it.
+    fn removed_effect_calls(&self) -> std::collections::BTreeSet<usize> {
+        self.current_move_key()
+            .and_then(|key| self.state.effect_call_edits.get(&key))
+            .map(|edits| {
+                edits
+                    .iter()
+                    .filter(|edit| matches!(edit.op, crate::data::EffectCallOp::Remove))
+                    .map(|edit| edit.index)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The open move's removed script calls that can still come back: not yet taken out of the
+    /// linked source.
+    fn restorable_effect_calls(&self) -> std::collections::BTreeSet<usize> {
+        let synced = self
+            .current_move_key()
+            .and_then(|key| self.synced_effect_removals.get(&key));
+        self.removed_effect_calls()
+            .into_iter()
+            .filter(|index| synced.is_none_or(|synced| !synced.contains(index)))
+            .collect()
+    }
+
+    /// Bring back the open move's deleted script calls, as the script has them.
+    fn restore_removed_effect_calls(&mut self) {
+        let Some(mv) = self.current_move_key() else {
+            return;
+        };
+        self.pending_capture = None;
+        let removed = self.restorable_effect_calls();
+        if let Some(edits) = self.state.effect_call_edits.get_mut(&mv) {
+            edits.retain(|edit| {
+                !(matches!(edit.op, crate::data::EffectCallOp::Remove)
+                    && removed.contains(&edit.index))
+            });
+        }
+        for i in removed {
+            if let (Some(slot), Some(pristine)) = (
+                self.state.effects.get_mut(i),
+                self.state.effects_pristine.get(i),
+            ) {
+                *slot = pristine.clone().normalized_timing();
+            }
+        }
+        self.state
+            .effect_call_full
+            .insert(mv, self.state.effects.clone());
+        self.push_effect_rules();
+    }
+
     /// The edit-record half of [`Self::delete_effect_call`] for a move without effect blocks.
     fn remove_effect_call_from(state: &mut crate::data::AppState, mv: &str, i: usize) {
         let is_added = i >= state.effects_pristine.len();
@@ -41326,7 +41475,14 @@ impl VisionaryApp {
                 Color32::from_rgb(240, 150, 210),
             );
         }
-        for (index, effect) in self.state.effects.iter().enumerate() {
+        let removed = self.removed_effect_calls();
+        for (index, effect) in self
+            .state
+            .effects
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !removed.contains(index))
+        {
             rows.push(TimelineRow {
                 category: TimelineCategory::Effects,
                 selection: TimelineSelection::Effect(index),
@@ -41601,6 +41757,12 @@ impl VisionaryApp {
                 };
             }
         }
+    }
+
+    /// Whether the viewport draws this kind of event: what the timeline's Show buttons hide is
+    /// hidden there too. The Effects page has no such buttons.
+    fn preview_shows(&self, category: TimelineCategory) -> bool {
+        self.eff_editor.open || self.timeline_filters.shows(category)
     }
 
     /// Whether the timeline lists this row: the filters pick on the move pages, and the
@@ -59988,6 +60150,42 @@ mod saved_effect_tests {
         );
         assert_eq!(calls[1].effect_name, "shyguy_mace_arc_wind");
         assert_eq!(kept.len(), 1);
+    }
+
+    /// Ten copies of one bomb, nine of them removed, and a sync that took the nine out of the
+    /// linked source. Read back, the script has one bomb, and that one must stay on.
+    #[test]
+    fn a_removal_a_sync_wrote_into_the_source_is_not_applied_to_the_copy_left() {
+        let bomb = || call("sys_bomb_a", 12);
+        let removed = || EffectCallEdit {
+            index: 0,
+            op: EffectCallOp::Remove,
+            pristine: Some(bomb()),
+        };
+        let mut full = vec![bomb(); 10];
+        let mut edits = Vec::new();
+        for (index, call) in full.iter_mut().enumerate().skip(1) {
+            call.disabled = true;
+            edits.push(EffectCallEdit { index, ..removed() });
+        }
+        let (calls, kept, report) = reconcile_saved_effects(&[bomb()], Some(&full), Some(&edits));
+        assert_eq!(report.absorbed_edits, 9, "{report:?}");
+        assert!(kept.is_empty(), "{kept:?}");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            !calls[0].disabled,
+            "the bomb the user kept must still spawn"
+        );
+
+        // Paired: before that sync the script still has all ten, so the nine stay removed.
+        let mut stale = full.clone();
+        stale.push(call("sys_stale", 40));
+        let (calls, kept, report) =
+            reconcile_saved_effects(&vec![bomb(); 10], Some(&stale), Some(&edits));
+        assert!(report.stale_full);
+        assert_eq!(report.absorbed_edits, 0, "{report:?}");
+        assert_eq!(kept.len(), 9);
+        assert_eq!(calls.iter().filter(|call| call.disabled).count(), 9);
     }
 
     #[test]

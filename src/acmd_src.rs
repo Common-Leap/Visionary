@@ -5939,6 +5939,202 @@ pub fn rewrite_effect_calls(
     Ok((updated, report))
 }
 
+/// The bytes a statement takes in `text`: the call at `span`, its `;`, and, when it stands on a
+/// line of its own, that whole line.
+fn statement_line_span(text: &str, span: Range<usize>) -> Range<usize> {
+    let bytes = text.as_bytes();
+    let mut end = span.end;
+    let skip_blank = |at: &mut usize| {
+        while *at < bytes.len() && matches!(bytes[*at], b' ' | b'\t') {
+            *at += 1;
+        }
+    };
+    skip_blank(&mut end);
+    if end < bytes.len() && bytes[end] == b';' {
+        end += 1;
+    }
+    let mut line_end = end;
+    skip_blank(&mut line_end);
+    let ends_line = line_end >= bytes.len() || matches!(bytes[line_end], b'\n' | b'\r');
+    let mut start = span.start;
+    while start > 0 && matches!(bytes[start - 1], b' ' | b'\t') {
+        start -= 1;
+    }
+    let starts_line = start == 0 || bytes[start - 1] == b'\n';
+    if !(starts_line && ends_line) {
+        return span.start..end;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\r' {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\n' {
+        line_end += 1;
+    }
+    start..line_end
+}
+
+/// Lines kept on a call as provenance dropped, and only what still acts on it kept: the parts of
+/// a call that removing a neighbouring line must not change.
+fn bare_effect_call_signature(call: &crate::data::EffectCall) -> String {
+    let mut call = call.clone();
+    call.leading.clear();
+    call.trailing
+        .retain(|line| crate::source_timing::touches_last_effect(line));
+    effect_call_set_signature(std::slice::from_ref(&call))
+        .pop()
+        .unwrap_or_default()
+}
+
+/// Delete `remove`, calls as the source has them, from `text`, with the `LAST_EFFECT_SET_*` lines
+/// that act on each. A call is found by its values, so identical copies are interchangeable.
+///
+/// A line inside a loop makes one call per pass, so it goes only when every pass is removed. The
+/// result must read back as the other calls, unchanged, or nothing is written.
+pub fn delete_effect_calls(
+    text: &str,
+    label: &str,
+    remove: &[crate::data::EffectCall],
+) -> Result<(String, SyncReport)> {
+    let mut report = SyncReport::default();
+    if remove.is_empty() {
+        return Ok((text.to_string(), report));
+    }
+    let script = crate::acmd::parse_effect_script(text);
+    let ordinals = script.call_macro_ordinals();
+    let pristine = script.to_effect_calls();
+    if ordinals.len() != pristine.len() {
+        bail!(
+            "{label}: the effect source could not be matched to its calls, so nothing was removed"
+        );
+    }
+    let signatures: Vec<String> = pristine.iter().map(bare_effect_call_signature).collect();
+    let mut delete = vec![false; pristine.len()];
+    for call in remove {
+        let wanted = bare_effect_call_signature(call);
+        match (0..pristine.len()).find(|&i| !delete[i] && signatures[i] == wanted) {
+            Some(i) => delete[i] = true,
+            None => report.skipped.push(format!(
+                "{label}: a removed `{}` at frame {} is not in the source, so it was not removed",
+                call.spawn_func, call.active_start
+            )),
+        }
+    }
+    let (sites, modifier_sites) = spawn_and_modifier_sites(text);
+    let mut per_site: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (call_index, ordinal) in ordinals.iter().enumerate() {
+        per_site.entry(*ordinal).or_default().push(call_index);
+    }
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    let mut deleted = vec![false; pristine.len()];
+    let mut ordinals_to_delete: Vec<usize> = per_site
+        .iter()
+        .filter(|(_, calls)| calls.iter().any(|i| delete[*i]))
+        .map(|(ordinal, _)| *ordinal)
+        .collect();
+    ordinals_to_delete.sort_unstable();
+    for ordinal in ordinals_to_delete {
+        let calls = &per_site[&ordinal];
+        let Some(site) = sites.get(ordinal) else {
+            report.skipped.push(format!(
+                "{label}: spawn #{ordinal} has no matching line in the source, so it was not removed"
+            ));
+            continue;
+        };
+        if !calls.iter().all(|i| delete[*i]) {
+            report.skipped.push(format!(
+                "{label}: `{}` runs in a loop and only some of its passes were removed — a loop \
+                 body is one line of source, so it was left in",
+                site.name
+            ));
+            continue;
+        }
+        if !is_spawn_macro(&site.name) || text.get(site.span.clone()).is_none() {
+            report.skipped.push(format!(
+                "{label}: `{}` is not a line the source writer can remove",
+                site.name
+            ));
+            continue;
+        }
+        spans.push(statement_line_span(text, site.span.clone()));
+        if let Some(modifiers) = modifier_sites.get(ordinal) {
+            for modifier in [
+                &modifiers.rate,
+                &modifiers.work_int,
+                &modifiers.camera_offset,
+                &modifiers.tint,
+                &modifiers.particle_tint,
+                &modifiers.alpha,
+                &modifiers.scale_w,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                spans.push(statement_line_span(text, modifier.span.clone()));
+            }
+        }
+        for i in calls {
+            deleted[*i] = true;
+        }
+    }
+    if spans.is_empty() {
+        return Ok((text.to_string(), report));
+    }
+    spans.sort_by_key(|span| span.start);
+    spans.dedup();
+    if spans.windows(2).any(|pair| pair[0].end > pair[1].start) {
+        report.skipped.push(format!(
+            "{label}: the removed effect calls share source lines with other code, so none were removed"
+        ));
+        return Ok((text.to_string(), report));
+    }
+    let count = deleted.iter().filter(|d| **d).count();
+    let updated = apply(
+        text,
+        spans
+            .into_iter()
+            .map(|span| Replacement {
+                span,
+                value: String::new(),
+            })
+            .collect(),
+    );
+    let mut kept: Vec<String> = signatures
+        .into_iter()
+        .zip(&deleted)
+        .filter(|(_, deleted)| !**deleted)
+        .map(|(signature, _)| signature)
+        .collect();
+    let mut reread: Vec<String> = crate::acmd::parse_effect_script(&updated)
+        .to_effect_calls()
+        .iter()
+        .map(bare_effect_call_signature)
+        .collect();
+    kept.sort();
+    reread.sort();
+    if reread != kept {
+        report.skipped.push(format!(
+            "{label}: the source without the removed effect calls did not read back as the other \
+             calls, so none were removed"
+        ));
+        return Ok((text.to_string(), report));
+    }
+    report.changed = count;
+    Ok((updated, report))
+}
+
+/// Remove the marked effect calls from the project's effect function: see [`delete_effect_calls`].
+pub fn sync_effect_removals(
+    index: &SourceIndex,
+    fighter: &str,
+    move_name: &str,
+    remove: &[crate::data::EffectCall],
+) -> Result<SyncReport> {
+    let script_name = crate::acmd::acmd_script_name("effect", move_name);
+    sync_script(index, fighter, &script_name, |body| {
+        delete_effect_calls(body, &format!("{fighter}/{move_name}"), remove)
+    })
+}
+
 /// `pub fn $name(index, fighter, move_name, pristine, edited)`: sync one family's edited
 /// points into the project's `$prefix` function through `$rewrite`.
 macro_rules! point_syncs {
@@ -15074,6 +15270,28 @@ visionary_set_speed(agent, 9, 10);
     }
 
     #[test]
+    fn a_synced_removal_takes_the_call_out_of_the_users_file() {
+        let (tmp, index) = mario_project();
+        let body = index.script_source("mario", "attack_air_n").unwrap().body;
+        let calls = crate::acmd::parse_effect_script(&body).to_effect_calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let report = sync_effect_removals(&index, "mario", "attack_air_n", &calls).unwrap();
+        assert!(report.skipped.is_empty(), "{report:?}");
+        assert_eq!(report.changed, 1);
+        assert_eq!(report.files.len(), 1);
+        let after = std::fs::read_to_string(tmp.path().join("src/mario/acmd.rs")).unwrap();
+        assert!(after.contains("fn effect_attackairn"), "{after}");
+        assert!(!after.contains("sys_hit_l"), "{after}");
+        assert!(crate::acmd::parse_effect_script(&after)
+            .to_effect_calls()
+            .is_empty());
+        assert!(
+            after.contains("fn game_attackairn"),
+            "the game script is untouched"
+        );
+    }
+
+    #[test]
     fn removing_first_same_named_effect_never_retargets_the_next_spawn() {
         let source = r#"unsafe extern "C" fn effect_test(agent: &mut L2CAgentBase) {
     frame(agent.lua_state_agent, 5.0);
@@ -15462,6 +15680,103 @@ pub fn install(agent: &mut smashline::Agent) {
         assert!(
             after.contains("macros::LAST_EFFECT_SET_RATE(agent, 3);"),
             "a whole rate must not sprout a decimal point:\n{after}"
+        );
+    }
+
+    #[test]
+    fn removing_a_spawn_deletes_its_line_and_its_rate_line_only() {
+        let pristine = crate::acmd::parse_effect_script(RATES).to_effect_calls();
+        let (after, report) = delete_effect_calls(RATES, "t", &pristine[..1]).unwrap();
+        assert!(report.skipped.is_empty(), "{report:?}");
+        assert_eq!(report.changed, 1);
+        assert!(!after.contains("sys_atk_smoke"), "{after}");
+        assert!(!after.contains("LAST_EFFECT_SET_RATE(agent, 2)"), "{after}");
+        assert!(
+            after.contains("LAST_EFFECT_SET_RATE(agent, 1.5)"),
+            "{after}"
+        );
+        let left = crate::acmd::parse_effect_script(&after).to_effect_calls();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].effect_name, "sys_attack_line");
+        assert_eq!(left[0].rate, Some(1.5));
+        // Only the line went: the text around it is the user's, byte for byte.
+        let line = RATES
+            .lines()
+            .find(|line| line.contains("sys_atk_smoke"))
+            .unwrap();
+        let rate = RATES
+            .lines()
+            .find(|line| line.contains("LAST_EFFECT_SET_RATE(agent, 2)"))
+            .unwrap();
+        assert_eq!(
+            after,
+            RATES
+                .replace(&format!("{line}\n"), "")
+                .replace(&format!("{rate}\n"), "")
+        );
+    }
+
+    /// The copies a reload added one per sync: every line is the same, so removing some of them
+    /// leaves the rest, whichever lines they were.
+    #[test]
+    fn removing_some_identical_copies_leaves_the_others() {
+        let line = RATES
+            .lines()
+            .find(|line| line.contains("sys_atk_smoke"))
+            .unwrap();
+        let copies = RATES.replace(line, &[line; 4].join("\n"));
+        let pristine = crate::acmd::parse_effect_script(&copies).to_effect_calls();
+        assert_eq!(pristine.len(), 5);
+        let smoke = pristine[0].clone();
+        let (after, report) =
+            delete_effect_calls(&copies, "t", &[smoke.clone(), smoke.clone(), smoke]).unwrap();
+        assert!(report.skipped.is_empty(), "{report:?}");
+        assert_eq!(after.matches("sys_atk_smoke").count(), 1, "{after}");
+        assert_eq!(
+            crate::acmd::parse_effect_script(&after)
+                .to_effect_calls()
+                .len(),
+            2
+        );
+    }
+
+    /// A loop body is one line for every pass: removing one pass would remove them all.
+    #[test]
+    fn a_looped_spawn_goes_only_when_every_pass_is_removed() {
+        let line = RATES
+            .lines()
+            .find(|line| line.contains("sys_atk_smoke"))
+            .unwrap();
+        let looped = format!(
+            "unsafe extern \"C\" fn effect_looped(agent: &mut L2CAgentBase) {{\n    frame(agent.lua_state_agent, 6.0);\n    for _ in 0..3 {{\n    wait(agent.lua_state_agent, 2.0);\n    if macros::is_excute(agent) {{\n{line}\n    }}\n    }}\n}}\n"
+        );
+        let passes = crate::acmd::parse_effect_script(&looped).to_effect_calls();
+        assert_eq!(passes.len(), 3, "the loop should unroll to three calls");
+        let (after, report) = delete_effect_calls(&looped, "t", &passes[1..2]).unwrap();
+        assert_eq!(after, looped);
+        assert!(
+            report.skipped.iter().any(|s| s.contains("loop")),
+            "{report:?}"
+        );
+        let (after, report) = delete_effect_calls(&looped, "t", &passes).unwrap();
+        assert!(report.skipped.is_empty(), "{report:?}");
+        assert!(!after.contains("sys_atk_smoke"), "{after}");
+    }
+
+    /// Paired with the above: a call the source does not have is named, and nothing is deleted.
+    #[test]
+    fn removing_a_call_the_source_does_not_have_deletes_nothing() {
+        let mut absent = crate::acmd::parse_effect_script(RATES).to_effect_calls()[0].clone();
+        absent.active_start = 40;
+        let (after, report) = delete_effect_calls(RATES, "t", &[absent]).unwrap();
+        assert_eq!(after, RATES);
+        assert_eq!(report.changed, 0);
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|s| s.contains("not in the source")),
+            "{report:?}"
         );
     }
 
