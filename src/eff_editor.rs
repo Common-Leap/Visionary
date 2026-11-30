@@ -5831,14 +5831,14 @@ impl EffEditor {
                 ui.label(egui::RichText::new("Shared").small().color(SHARED_TINT))
                     .on_hover_text(SHARED_EFFECT_NOTE);
             }
-            reset_entry = ui
-                .add_enabled(effect_edited, egui::Button::new("Reset effect").small())
-                .on_hover_text(
-                    "Put this effect back as the game has it: every part's values, the part \
-                     list and its timing",
-                )
-                .on_disabled_hover_text("This effect is as the game has it")
-                .clicked();
+            reset_entry = effect_edited
+                && ui
+                    .small_button("Reset effect")
+                    .on_hover_text(
+                        "Put this effect back as the game has it: every part's values, the part \
+                         list and its timing",
+                    )
+                    .clicked();
             // Kept together when the row wraps. A row nested in a wrapping one cannot wrap by
             // itself: it ran past a narrow panel's edge and widened everything under it.
             if ui.available_size_before_wrap().x
@@ -5972,13 +5972,7 @@ impl EffEditor {
                 None => "Use in a move".to_owned(),
             };
             let (enabled, hover) = self.use_in_move_state(&entry_name);
-            let button = ui.add_enabled(enabled, egui::Button::new(label).small());
-            let button = if enabled {
-                button.on_hover_text(hover)
-            } else {
-                button.on_disabled_hover_text(hover)
-            };
-            if button.clicked() {
+            if enabled && ui.small_button(label).on_hover_text(hover).clicked() {
                 self.use_in_move_requested = true;
             }
             if let Some(note) = &self.use_in_move_note {
@@ -6175,7 +6169,11 @@ impl EffEditor {
                     picked = Some(self.selected_emitter + 1);
                 }
                 let add = ui.small_button("Add part");
-                let paste = ui.add_enabled(paste.is_ok(), egui::Button::new("Paste").small());
+                // Paste shows once something is copied.
+                let paste = match paste.is_ok() {
+                    true => ui.small_button("Paste"),
+                    false => ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()),
+                };
                 (add, paste)
             })
             .inner
@@ -6186,7 +6184,7 @@ impl EffEditor {
         }
         let pasting = match &paste {
             Ok(hover) => paste_button.on_hover_text(hover),
-            Err(why) => paste_button.on_disabled_hover_text(why),
+            Err(_) => paste_button,
         };
         if pasting.clicked() {
             action = Some((self.selected_emitter, part_tree::PartAction::Paste));
@@ -6215,14 +6213,11 @@ impl EffEditor {
                 self.solo_selected = solo.then(|| entry_name.clone());
             }
             // Beside the part it acts on, not under its last setting.
-            if ui
-                .add_enabled(
-                    edited.contains(&self.selected_emitter),
-                    egui::Button::new("Reset this part").small(),
-                )
-                .on_hover_text("Put this part's values back as the game has them")
-                .on_disabled_hover_text("This part has the game's values")
-                .clicked()
+            if edited.contains(&self.selected_emitter)
+                && ui
+                    .small_button("Reset this part")
+                    .on_hover_text("Put this part's values back as the game has them")
+                    .clicked()
             {
                 reset_part = true;
             }
@@ -9190,6 +9185,29 @@ mod tests {
         }
     }
 
+    /// Whether the selected effect's panel shows a control labelled `label`.
+    fn shows_in_emitter_editor(editor: &mut EffEditor, label: &str) -> bool {
+        let context = egui::Context::default();
+        let mut found = false;
+        for _ in 0..2 {
+            let output = context.run_test_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| editor.draw_emitter_editor(ui),
+            );
+            found = output
+                .shapes
+                .iter()
+                .any(|shape| text_position(&shape.shape, label).is_some());
+        }
+        found
+    }
+
     /// Draw the selected effect's panel, then click the control labelled `label` in it.
     fn click_in_emitter_editor(editor: &mut EffEditor, label: &str) {
         let context = egui::Context::default();
@@ -9427,17 +9445,22 @@ mod tests {
     /// A reset of an effect or a part that is as the game has it is greyed out and makes no
     /// step; the same buttons work once there is an edit (the paired case).
     #[test]
-    fn resets_of_unedited_effects_do_nothing() {
+    fn resets_show_only_on_edited_effects() {
         for label in ["Reset effect", "Reset this part"] {
             let t0 = Instant::now();
             let mut editor = editor_with_one_emitter("/fx/ef_kirby.eff");
             editor.selected_entry = Some(0);
             history_frame(&mut editor, t0, false, None);
-            let rev = editor.edit_rev;
-            click_in_emitter_editor(&mut editor, label);
-            assert_eq!(editor.edit_rev, rev, "{label} on an unedited part");
+            assert!(
+                !shows_in_emitter_editor(&mut editor, label),
+                "{label} on an unedited part"
+            );
             assert!(!editor.can_undo(), "{label}");
             tune(&mut editor, 2.5);
+            assert!(
+                shows_in_emitter_editor(&mut editor, label),
+                "{label} on an edited part"
+            );
             click_in_emitter_editor(&mut editor, label);
             assert_eq!(tuned(&editor), 1.0, "{label} on an edited part");
         }

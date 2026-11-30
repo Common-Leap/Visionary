@@ -401,8 +401,10 @@ pub(super) fn draw_tabs(
         let place = egui::UiBuilder::new()
             .max_rect(rect(tree.len() + b))
             .layout(egui::Layout::left_to_right(egui::Align::Center));
-        ui.scope_builder(place, |ui| {
-            ui.add_enabled(enabled, egui::Button::new(label).small())
+        // A button that can do nothing yet (Paste with nothing copied) is left out.
+        ui.scope_builder(place, |ui| match enabled {
+            true => ui.small_button(label),
+            false => ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()),
         })
         .inner
     });

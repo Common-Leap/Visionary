@@ -406,13 +406,16 @@ fn both_part_lists_draw_a_child_under_its_parent() {
         let puff = text_rect(&shapes, "Puff 1");
         assert!(puff.top() > smoke.bottom() - 4.0 && puff.left() > smoke.left() + 8.0);
         assert!(puff.right() <= width, "inside a {width} px panel");
-        // The rest of the part row is there too, apart, and the row after it under them all.
-        let (add, paste) = (text_rect(&shapes, "Add part"), text_rect(&shapes, "Paste"));
-        assert!(add.right() <= width && paste.right() <= width);
-        assert!((add.top() - paste.top()).abs() > 8.0 || paste.left() > add.right() + 8.0);
+        // The rest of the part row is there too, and the row after it under them all. Paste
+        // is left out while nothing is copied.
+        let add = text_rect(&shapes, "Add part");
+        assert!(add.right() <= width);
+        let mut all = Vec::new();
+        texts(&shapes, &mut all);
+        assert!(all.iter().all(|(text, _)| text != "Paste"));
         let under = text_rect(&shapes, "Show only this part");
         assert!(under.top() > text_rect(&shapes, "Spark 1").bottom());
-        assert!(under.top() > paste.bottom());
+        assert!(under.top() > add.bottom());
 
         editor.emitter_tab = EmitterTab::Spawning;
         let shapes = drawn(&mut editor, width);

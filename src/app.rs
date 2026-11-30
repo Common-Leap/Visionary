@@ -22101,9 +22101,14 @@ impl VisionaryApp {
         // The tab this is drawn under already carries the "Visual effects" heading and its
         // description, so start at the frame the list is filtered to rather than repeating them.
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Frame {}", current)).color(egui::Color32::LIGHT_GRAY),
-            );
+            ui.checkbox(&mut self.state.show_all_effect_calls, "All frames")
+                .on_hover_text(format!(
+                    "List every effect call, not only frame {current}'s"
+                ));
+            ui.checkbox(&mut self.show_effect_advanced, "Advanced overrides")
+                .on_hover_text(
+                    "Reveal optional rate, camera, WorkModule, tint, alpha, and scale overrides",
+                );
             if let Some((family, site)) = &self.selected_command {
                 ui.separator();
                 ui.label(
@@ -22116,11 +22121,6 @@ impl VisionaryApp {
                 }
             }
         });
-        ui.checkbox(&mut self.state.show_all_effect_calls, "All frames");
-        ui.checkbox(&mut self.show_effect_advanced, "Advanced overrides")
-            .on_hover_text(
-                "Reveal optional rate, camera, WorkModule, tint, alpha, and scale overrides",
-            );
         ui.separator();
 
         // A loaded move with no effect script still takes new effects.
@@ -22241,7 +22241,8 @@ impl VisionaryApp {
                                         if selected { None } else { Some(i) };
                                     self.primary_tab = PrimaryEditorTab::Effects;
                                 }
-                                if !effect.effect_name.is_empty()
+                                if selected
+                                    && !effect.effect_name.is_empty()
                                     && effect.control.is_none()
                                     && !is_null_effect_sentinel(effect)
                                     && ui
@@ -22272,24 +22273,31 @@ impl VisionaryApp {
                 }
             }
             let restorable = self.restorable_effect_calls().len();
-            if restorable > 0
-                && ui
-                    .small_button(format!("Restore removed ({restorable})"))
-                    .on_hover_text("Bring back the script's effect calls deleted from this move")
-                    .clicked()
-            {
-                self.restore_removed_effect_calls();
-            }
-
             // Two buttons rather than one with a picker: a spawn and a colour command share
             // the list and nothing else, so which one is being added decides every field.
-            let add_color = ui
-                .small_button("+ Add colour flash")
-                .on_hover_text(
-                    "Tint the fighter's model or the screen flash on this frame. A colour \
-                     command has no graphic, joint, or position.",
-                )
-                .clicked();
+            let (add_effect, add_color, restore) = ui
+                .horizontal(|ui| {
+                    let add_effect = ui.small_button("+ Add effect").clicked();
+                    let add_color = ui
+                        .small_button("+ Add colour flash")
+                        .on_hover_text(
+                            "Tint the fighter's model or the screen flash on this frame. A colour \
+                             command has no graphic, joint, or position.",
+                        )
+                        .clicked();
+                    let restore = restorable > 0
+                        && ui
+                            .small_button(format!("Restore removed ({restorable})"))
+                            .on_hover_text(
+                                "Bring back the script's effect calls deleted from this move",
+                            )
+                            .clicked();
+                    (add_effect, add_color, restore)
+                })
+                .inner;
+            if restore {
+                self.restore_removed_effect_calls();
+            }
             if add_color {
                 self.pending_capture = None;
                 let call = crate::data::EffectCall {
@@ -22351,7 +22359,7 @@ impl VisionaryApp {
                 self.push_effect_rules();
             }
 
-            if ui.small_button("+ Add effect").clicked() {
+            if add_effect {
                 self.pending_capture = None;
                 self.add_effect_call("sys_hit_elec", current);
             }
@@ -22547,14 +22555,8 @@ impl VisionaryApp {
                                                     layout.name,
                                                 );
                                             }
-                                        });
-                                    if command != spawn_command
-                                        && set_effect_spawn_command(ec, &command)
-                                    {
-                                        changed = true;
-                                        respawn_needed = true;
-                                    }
-                                    ui.weak("?")
+                                        })
+                                        .response
                                         .on_hover_text(
                                             "Choose any supported ACMD effect spawn family. The \
                                              transform is kept; flip graphics, follow lifetime, \
@@ -22562,6 +22564,12 @@ impl VisionaryApp {
                                              defaults. The export and live preview use the selected \
                                              command. Source sync reports this structural change.",
                                         );
+                                    if command != spawn_command
+                                        && set_effect_spawn_command(ec, &command)
+                                    {
+                                        changed = true;
+                                        respawn_needed = true;
+                                    }
                                 }
                                 // A flipped spawn carries a second graphic that has no field of
                                 // its own. Show it, so renaming the first one is not mistaken
@@ -22974,43 +22982,45 @@ impl VisionaryApp {
                                 // "Effect rate", not bare "Rate": the move itself has a Motion
                                 // rate section (`FT_MOTION_RATE`), and the two were mistaken for
                                 // each other the first day both existed.
+                                if ec.rate.is_some() || show_advanced {
                                 ui.label("Effect rate");
-                                ui.horizontal(|ui| {
-                                    let mut on = ec.rate.is_some();
-                                    if ui
-                                        .checkbox(&mut on, "")
-                                        .on_hover_text(
-                                            "Play THIS EFFECT faster or slower than authored — \
-                                             not the animation, which is the Motion rate section. \
-                                             Off writes no LAST_EFFECT_SET_RATE line at all.",
-                                        )
-                                        .changed()
-                                    {
-                                        ec.rate = on.then_some(1.0);
-                                        changed = true;
-                                        respawn_needed = true;
-                                    }
-                                    if let Some(rate) = ec.rate.as_mut() {
+                                    ui.horizontal(|ui| {
+                                        let mut on = ec.rate.is_some();
                                         if ui
-                                            .add(
-                                                egui::DragValue::new(rate)
-                                                    .speed(0.02)
-                                                    .range(0.0..=f32::MAX),
+                                            .checkbox(&mut on, "")
+                                            .on_hover_text(
+                                                "Play THIS EFFECT faster or slower than authored — \
+                                                 not the animation, which is the Motion rate section. \
+                                                 Off writes no LAST_EFFECT_SET_RATE line at all.",
                                             )
                                             .changed()
                                         {
+                                            ec.rate = on.then_some(1.0);
                                             changed = true;
                                             respawn_needed = true;
-                                        }                                    }
-                                });
-                                match pristine.as_ref().map(|p| p.rate) {
-                                    Some(Some(rate)) => orig_if(ec.rate == Some(rate), ui, format!("orig {rate:.2}")),
-                                    Some(None) => orig_if(ec.rate.is_none(), ui, "orig none".to_string()),
-                                    None => {
-                                        ui.label("");
+                                        }
+                                        if let Some(rate) = ec.rate.as_mut() {
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(rate)
+                                                        .speed(0.02)
+                                                        .range(0.0..=f32::MAX),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                                respawn_needed = true;
+                                            }                                    }
+                                    });
+                                    match pristine.as_ref().map(|p| p.rate) {
+                                        Some(Some(rate)) => orig_if(ec.rate == Some(rate), ui, format!("orig {rate:.2}")),
+                                        Some(None) => orig_if(ec.rate.is_none(), ui, "orig none".to_string()),
+                                        None => {
+                                            ui.label("");
+                                        }
                                     }
+                                    ui.end_row();
                                 }
-                                ui.end_row();
 
                                 }
                                 if show_advanced {
@@ -23105,65 +23115,67 @@ impl VisionaryApp {
                                 // What the game draws when the script sets no colour: the
                                 // spawn's own `_COLOR` arguments, else the fighter's arc colour
                                 // for attack arcs, else the effect's own colours.
+                                if ec.tint.is_some() || show_advanced {
                                 let shown = crate::effect_colour::draw_colour(
-                                    Some(&*ec),
-                                    &ec.effect_name,
-                                    arc_colour,
-                                );
-                                ui.label("Colour").on_hover_text(
-                                    "Multiplies the effect's own colours. Values above 1 brighten.",
-                                );
-                                ui.horizontal(|ui| {
-                                    let mut on = ec.tint.is_some();
-                                    if ui
-                                        .checkbox(&mut on, "")
-                                        .on_hover_text(
-                                            "Recolour this one spawn (a LAST_EFFECT_SET_COLOR \
-                                             line after it). Off leaves the colour the game \
-                                             would use.",
-                                        )
-                                        .changed()
-                                    {
-                                        ec.tint = on.then_some([shown[0], shown[1], shown[2]]);
-                                        changed = true;
-                                        respawn_needed = true;
-                                    }
-                                    if let Some(tint) = ec.tint.as_mut() {
-                                        if crate::ui::colour_field(ui, "tint", tint) {
+                                        Some(&*ec),
+                                        &ec.effect_name,
+                                        arc_colour,
+                                    );
+                                    ui.label("Colour").on_hover_text(
+                                        "Multiplies the effect's own colours. Values above 1 brighten.",
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let mut on = ec.tint.is_some();
+                                        if ui
+                                            .checkbox(&mut on, "")
+                                            .on_hover_text(
+                                                "Recolour this one spawn (a LAST_EFFECT_SET_COLOR \
+                                                 line after it). Off leaves the colour the game \
+                                                 would use.",
+                                            )
+                                            .changed()
+                                        {
+                                            ec.tint = on.then_some([shown[0], shown[1], shown[2]]);
                                             changed = true;
                                             respawn_needed = true;
                                         }
-                                    } else {
-                                        let why = if shown == [1.0; 4] {
-                                            "The effect's own colours"
-                                        } else if crate::effect_colour::spawn_colour(ec).is_some() {
-                                            "The colour the spawn sets"
+                                        if let Some(tint) = ec.tint.as_mut() {
+                                            if crate::ui::colour_field(ui, "tint", tint) {
+                                                changed = true;
+                                                respawn_needed = true;
+                                            }
                                         } else {
-                                            "The fighter's arc colour"
-                                        };
-                                        egui::widgets::color_picker::show_color(
+                                            let why = if shown == [1.0; 4] {
+                                                "The effect's own colours"
+                                            } else if crate::effect_colour::spawn_colour(ec).is_some() {
+                                                "The colour the spawn sets"
+                                            } else {
+                                                "The fighter's arc colour"
+                                            };
+                                            egui::widgets::color_picker::show_color(
+                                                ui,
+                                                egui::Rgba::from_rgb(
+                                                    shown[0].clamp(0.0, 1.0),
+                                                    shown[1].clamp(0.0, 1.0),
+                                                    shown[2].clamp(0.0, 1.0),
+                                                ),
+                                                egui::vec2(16.0, 16.0),
+                                            )
+                                            .on_hover_text(why);
+                                        }
+                                    });
+                                    match pristine.as_ref().map(|p| p.tint) {
+                                        Some(Some(was)) => orig_if(ec.tint == Some(was),
                                             ui,
-                                            egui::Rgba::from_rgb(
-                                                shown[0].clamp(0.0, 1.0),
-                                                shown[1].clamp(0.0, 1.0),
-                                                shown[2].clamp(0.0, 1.0),
-                                            ),
-                                            egui::vec2(16.0, 16.0),
-                                        )
-                                        .on_hover_text(why);
+                                            format!("orig [{:.3} {:.3} {:.3}]", was[0], was[1], was[2]),
+                                        ),
+                                        Some(None) => orig_if(ec.tint.is_none(), ui, "orig none".to_string()),
+                                        None => {
+                                            ui.label("");
+                                        }
                                     }
-                                });
-                                match pristine.as_ref().map(|p| p.tint) {
-                                    Some(Some(was)) => orig_if(ec.tint == Some(was),
-                                        ui,
-                                        format!("orig [{:.3} {:.3} {:.3}]", was[0], was[1], was[2]),
-                                    ),
-                                    Some(None) => orig_if(ec.tint.is_none(), ui, "orig none".to_string()),
-                                    None => {
-                                        ui.label("");
-                                    }
+                                    ui.end_row();
                                 }
-                                ui.end_row();
 
                                 if show_advanced {
                                 // Particle tint — `LAST_PARTICLE_SET_COLOR` is not an alias for
@@ -23205,88 +23217,133 @@ impl VisionaryApp {
                                 ui.end_row();
 
                                 }
+                                if ec.alpha.is_some() || show_advanced {
                                 ui.label("Opacity");
-                                ui.horizontal(|ui| {
-                                    let mut on = ec.alpha.is_some();
-                                    if ui
-                                        .checkbox(&mut on, "")
-                                        .on_hover_text(
-                                            "Fade this one spawn. Off writes no \
-                                             LAST_EFFECT_SET_ALPHA line at all.",
-                                        )
-                                        .changed()
-                                    {
-                                        ec.alpha = on.then_some(1.0);
-                                        changed = true;
-                                        respawn_needed = true;
-                                    }
-                                    if let Some(alpha) = ec.alpha.as_mut() {
-                                        if ui.add(egui::DragValue::new(alpha).speed(0.01)).changed()
+                                    ui.horizontal(|ui| {
+                                        let mut on = ec.alpha.is_some();
+                                        if ui
+                                            .checkbox(&mut on, "")
+                                            .on_hover_text(
+                                                "Fade this one spawn. Off writes no \
+                                                 LAST_EFFECT_SET_ALPHA line at all.",
+                                            )
+                                            .changed()
                                         {
+                                            ec.alpha = on.then_some(1.0);
                                             changed = true;
                                             respawn_needed = true;
-                                        }                                    }
-                                });
-                                match pristine.as_ref().map(|p| p.alpha) {
-                                    Some(Some(was)) => orig_if(ec.alpha == Some(was), ui, format!("orig {was:.3}")),
-                                    Some(None) => orig_if(ec.alpha.is_none(), ui, "orig none".to_string()),
-                                    None => {
-                                        ui.label("");
+                                        }
+                                        if let Some(alpha) = ec.alpha.as_mut() {
+                                            if ui.add(egui::DragValue::new(alpha).speed(0.01)).changed()
+                                            {
+                                                changed = true;
+                                                respawn_needed = true;
+                                            }                                    }
+                                    });
+                                    match pristine.as_ref().map(|p| p.alpha) {
+                                        Some(Some(was)) => orig_if(ec.alpha == Some(was), ui, format!("orig {was:.3}")),
+                                        Some(None) => orig_if(ec.alpha.is_none(), ui, "orig none".to_string()),
+                                        None => {
+                                            ui.label("");
+                                        }
                                     }
+                                    ui.end_row();
                                 }
-                                ui.end_row();
 
                                 // LAST_EFFECT_SET_SCALE_W: the game reads up to three numbers as
                                 // X, Y, Z (an axis left out is 0) and sets the effect's scale to
                                 // them with EffectModule::set_scale_last, in place of Scale.
+                                if ec.scale_w.is_some() || show_advanced {
                                 ui.label("Scale by axis");
-                                ui.horizontal(|ui| {
-                                    let mut on = ec.scale_w.is_some();
-                                    if ui
-                                        .checkbox(&mut on, "")
-                                        .on_hover_text(
-                                            "Stretch the effect along X, Y and Z on their own, in place of Scale",
-                                        )
-                                        .changed()
-                                    {
-                                        ec.scale_w = on.then_some(vec![ec.scale; 3]);
-                                        changed = true;
-                                        respawn_needed = true;
-                                    }
-                                    if let Some(values) = ec.scale_w.as_mut() {
-                                        let mut xyz = axis_values(values);
-                                        let mut edited = false;
-                                        for (value, axis) in xyz.iter_mut().zip(["X", "Y", "Z"]) {
-                                            edited |= ui
-                                                .add(
-                                                    egui::DragValue::new(value)
-                                                        .speed(0.02)
-                                                        .prefix(format!("{axis} ")),
-                                                )
-                                                .changed();
-                                        }
-                                        if edited {
-                                            *values = xyz.to_vec();
+                                    ui.horizontal(|ui| {
+                                        let mut on = ec.scale_w.is_some();
+                                        if ui
+                                            .checkbox(&mut on, "")
+                                            .on_hover_text(
+                                                "Stretch the effect along X, Y and Z on their own, in place of Scale",
+                                            )
+                                            .changed()
+                                        {
+                                            ec.scale_w = on.then_some(vec![ec.scale; 3]);
                                             changed = true;
                                             respawn_needed = true;
                                         }
+                                        if let Some(values) = ec.scale_w.as_mut() {
+                                            let mut xyz = axis_values(values);
+                                            let mut edited = false;
+                                            for (value, axis) in xyz.iter_mut().zip(["X", "Y", "Z"]) {
+                                                edited |= ui
+                                                    .add(
+                                                        egui::DragValue::new(value)
+                                                            .speed(0.02)
+                                                            .prefix(format!("{axis} ")),
+                                                    )
+                                                    .changed();
+                                            }
+                                            if edited {
+                                                *values = xyz.to_vec();
+                                                changed = true;
+                                                respawn_needed = true;
+                                            }
+                                        }
+                                    });
+                                    match pristine.as_ref().map(|p| p.scale_w.as_deref()) {
+                                        Some(Some(values)) => {
+                                            let [x, y, z] = axis_values(values);
+                                            orig_if(
+                                                ec.scale_w.as_deref() == Some(values),
+                                                ui,
+                                                format!("orig X {x:.2} · Y {y:.2} · Z {z:.2}"),
+                                            )
+                                        }
+                                        Some(None) => orig_if(ec.scale_w.is_none(), ui, "orig off".to_string()),
+                                        None => {
+                                            ui.label("");
+                                        }
                                     }
-                                });
-                                match pristine.as_ref().map(|p| p.scale_w.as_deref()) {
-                                    Some(Some(values)) => {
-                                        let [x, y, z] = axis_values(values);
-                                        orig_if(
-                                            ec.scale_w.as_deref() == Some(values),
-                                            ui,
-                                            format!("orig X {x:.2} · Y {y:.2} · Z {z:.2}"),
-                                        )
-                                    }
-                                    Some(None) => orig_if(ec.scale_w.is_none(), ui, "orig off".to_string()),
-                                    None => {
+                                    ui.end_row();
+                                }
+                                // The optional spawn settings above show once they are on;
+                                // this turns one on.
+                                if !show_advanced {
+                                    let off: Vec<&str> = [
+                                        ("Effect rate", ec.rate.is_none()),
+                                        ("Colour", ec.tint.is_none()),
+                                        ("Opacity", ec.alpha.is_none()),
+                                        ("Scale by axis", ec.scale_w.is_none()),
+                                    ]
+                                    .into_iter()
+                                    .filter_map(|(name, off)| off.then_some(name))
+                                    .collect();
+                                    if !off.is_empty() {
                                         ui.label("");
+                                        ui.menu_button("Add setting", |ui| {
+                                            for name in off {
+                                                if ui.button(name).clicked() {
+                                                    match name {
+                                                        "Effect rate" => ec.rate = Some(1.0),
+                                                        "Colour" => {
+                                                            let shown = crate::effect_colour::draw_colour(
+                                                                Some(&*ec),
+                                                                &ec.effect_name,
+                                                                arc_colour,
+                                                            );
+                                                            ec.tint = Some([shown[0], shown[1], shown[2]]);
+                                                        }
+                                                        "Opacity" => ec.alpha = Some(1.0),
+                                                        _ => ec.scale_w = Some(vec![ec.scale; 3]),
+                                                    }
+                                                    changed = true;
+                                                    respawn_needed = true;
+                                                    ui.close();
+                                                }
+                                            }
+                                        })
+                                        .response
+                                        .on_hover_text("Effect rate, colour, opacity or scale by axis for this one spawn");
+                                        ui.end_row();
                                     }
                                 }
-                                ui.end_row();
                             }
 
                             // One-shot effects have no meaningful "end" (they play their own
@@ -23385,12 +23442,14 @@ impl VisionaryApp {
                                 ui.end_row();
                             }
 
-                            ui.label("Disabled");
-                            changed |= ui
-                                .checkbox(&mut ec.disabled, if is_control { "don't run" } else { "don't spawn" })
-                                .changed();
-                            ui.label("");
-                            ui.end_row();
+                            if ec.disabled || show_advanced {
+                                ui.label("Disabled");
+                                changed |= ui
+                                    .checkbox(&mut ec.disabled, if is_control { "don't run" } else { "don't spawn" })
+                                    .changed();
+                                ui.label("");
+                                ui.end_row();
+                            }
 
                             // Lines this call carries but the editor does not understand. Read
                             // only, and shown rather than hidden because the alternative is
