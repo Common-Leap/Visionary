@@ -333,6 +333,29 @@ fn effect_call_owners_in_source_order(
 }
 
 #[cfg(test)]
+mod kept_shader_note_tests {
+    use super::kept_shader_note;
+
+    /// Each part that kept its own shader is named with the reason, without the generator's
+    /// detail; other build warnings say nothing here.
+    #[test]
+    fn names_the_parts_that_kept_their_shader() {
+        let note = kept_shader_note(&[
+            "texture:fire".into(),
+            "shader:flare1: the generator does not reproduce its shader yet (Varying { location: 1, comp: 0 })".into(),
+            "shader:ring: its own shader is missing".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            note,
+            "Kept their own shader, so a setting compiled into it does not change: flare1 (the \
+             generator does not reproduce its shader yet), ring (its own shader is missing)"
+        );
+        assert_eq!(kept_shader_note(&["texture:fire".into()]), None);
+    }
+}
+
+#[cfg(test)]
 mod source_sync_status_tests {
     use super::{effect_calls_in_source_order, source_sync_status};
     #[allow(unused_imports)]
@@ -6291,7 +6314,28 @@ pub struct VisionaryApp {
 
 /// An effect file rebuilt with the page's edits: its draw path and bytes (`None` for the file
 /// on disk).
-type EffectBuild = (PathBuf, Option<std::sync::Arc<Vec<u8>>>);
+type EffectBuild = (PathBuf, Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
+
+/// The status line for an effect build's `shader:` warnings: the parts whose edit changed a
+/// setting compiled into their shader, but which keep their own shader, and why.
+fn kept_shader_note(warnings: &[String]) -> Option<String> {
+    let kept: Vec<String> = warnings
+        .iter()
+        .filter_map(|w| w.strip_prefix("shader:"))
+        .map(|w| {
+            let (part, why) = w.split_once(": ").unwrap_or((w, ""));
+            // The reason up to its technical detail, which goes to the log.
+            let why = why.split(" (").next().unwrap_or(why);
+            format!("{part} ({why})")
+        })
+        .collect();
+    (!kept.is_empty()).then(|| {
+        format!(
+            "Kept their own shader, so a setting compiled into it does not change: {}",
+            kept.join(", ")
+        )
+    })
+}
 
 /// Effect files rebuilt with the project's effect edits, so the 3D preview shows what the game
 /// will. The rebuild is the exporter's own (`rebuild_eff_bytes`) and runs on a thread a moment
@@ -14615,9 +14659,12 @@ impl VisionaryApp {
         let build = &mut self.effect_preview_build;
         if let Some(running) = &build.running {
             match running.try_recv() {
-                Ok((path, bytes)) => {
+                Ok((path, bytes, warnings)) => {
                     build.overrides.insert(path, bytes);
                     build.running = None;
+                    if let Some(note) = kept_shader_note(&warnings) {
+                        self.state.status = note;
+                    }
                     ctx.request_repaint();
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -14657,7 +14704,7 @@ impl VisionaryApp {
         let (send, receive) = std::sync::mpsc::channel();
         let Some(eff) = eff else {
             // Nothing edited: draw the file on disk.
-            let _ = send.send((path, None));
+            let _ = send.send((path, None, Vec::new()));
             self.effect_preview_build.running = Some(receive);
             return;
         };
@@ -14668,10 +14715,10 @@ impl VisionaryApp {
             let donor = |rel: &str| files.find(rel);
             let rebuilt = std::fs::read(&source)
                 .map_err(anyhow::Error::from)
-                .and_then(|src| crate::eff_export::rebuild_eff_bytes_resolving(&src, &eff, &donor));
+                .and_then(|src| crate::eff_export::rebuild_eff_bytes_reporting(&src, &eff, &donor));
             if std::env::var_os("VFX_TIMING").is_some() {
                 match &rebuilt {
-                    Ok(bytes) => eprintln!(
+                    Ok((bytes, _)) => eprintln!(
                         "[vfx timing] rebuilt {} ({} bytes) in {:.1} ms",
                         source.display(),
                         bytes.len(),
@@ -14683,7 +14730,11 @@ impl VisionaryApp {
                     ),
                 }
             }
-            let _ = send.send((path, rebuilt.ok().map(std::sync::Arc::new)));
+            let (bytes, warnings) = match rebuilt {
+                Ok((bytes, warnings)) => (Some(std::sync::Arc::new(bytes)), warnings),
+                Err(_) => (None, Vec::new()),
+            };
+            let _ = send.send((path, bytes, warnings));
         });
         self.effect_preview_build.running = Some(receive);
     }
@@ -38590,6 +38641,8 @@ impl VisionaryApp {
         let mut carrier_dropped_textures: Vec<String> = Vec::new();
         // Textures the build would not delete because something still samples them.
         let mut carrier_textures_in_use: Vec<String> = Vec::new();
+        // Parts whose compiled settings changed but which keep their own shader.
+        let mut carrier_kept_shaders: Option<String> = None;
         if carrier_needed {
             match built {
                 Ok((bytes, warnings)) => {
@@ -38629,6 +38682,7 @@ impl VisionaryApp {
                         .iter()
                         .filter_map(|w| w.strip_prefix("texture-in-use:").map(str::to_string))
                         .collect();
+                    carrier_kept_shaders = kept_shader_note(&warnings);
                     // Preserve the exact outbound carrier for post-test structural
                     // inspection. This is cache-only and is replaced on every build.
                     let _ = std::fs::write(
@@ -38769,8 +38823,12 @@ impl VisionaryApp {
             );
         } else if carrier_added && sent > 0 {
             // "Sent" only once the game says it took them: the resolver in `update` rewrites
-            // this opening once the carrier report arrives.
+            // this opening once the carrier report arrives. A compiled setting a part could not
+            // be given a shader for does not show in game, so that is said after it.
             self.state.status = send_note(connected, &what);
+            if let Some(note) = carrier_kept_shaders {
+                self.state.status = format!("{}. {note}", self.state.status.trim_end_matches('.'));
+            }
         } else if carrier_added && !carrier_dropped_edits.is_empty() {
             // The carrier shipped, but every edit in it was dropped. Saying nothing here would
             // read as success.

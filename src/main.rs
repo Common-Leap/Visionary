@@ -24,6 +24,7 @@ mod eff_attrs;
 mod eff_editor;
 mod eff_export;
 mod eff_keys;
+mod eff_rebuild;
 mod eff_source;
 mod eff_subsections;
 mod eff_validate;

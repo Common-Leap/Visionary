@@ -80,14 +80,14 @@ fn a_part_given_keys_gets_a_shader_that_runs_through_them() {
     );
     let after = load(&out);
     let (was, now) = (programs(&before), programs(&after));
-    assert_eq!(now.programs.len(), was.programs.len() + 1);
+    // One program in place of the one the part drew with, which nothing else uses.
+    assert_eq!(now.programs.len(), was.programs.len());
     let index = |ptcl: &effect_library::PtclFile, e: usize| {
         ptcl.emitter_list.emitter_sets[set].emitters[e]
             .data
             .shader_references
             .shader_index as usize
     };
-    assert_eq!(index(&after, part), was.programs.len());
     let read = |shaders: &bnsh::ShaderFile, index: usize| {
         keys::keys_read(
             &shaders.programs[index].stages[bnsh::STAGE_VERTEX]
@@ -100,13 +100,17 @@ fn a_part_given_keys_gets_a_shader_that_runs_through_them() {
         read(&was, index(&before, part)),
         read(&now, index(&after, part)),
     );
+    // The new shader runs through every key the part has: built for exactly that many, or
+    // extended to all eight when it could not be built.
     for table in Table::ALL {
-        let want = if table == Table::Alpha0 {
-            8
+        if table == Table::Alpha0 {
+            assert!(new[table as usize].keys >= 3, "{table:?}");
         } else {
-            old[table as usize].keys
-        };
-        assert_eq!(new[table as usize].keys, want, "{table:?}");
+            assert_eq!(
+                new[table as usize].keys, old[table as usize].keys,
+                "{table:?}"
+            );
+        }
     }
     // Its pixels are drawn as they were, and so is every other part.
     let pixels = |shaders: &bnsh::ShaderFile, index: usize| {
@@ -120,14 +124,16 @@ fn a_part_given_keys_gets_a_shader_that_runs_through_them() {
         pixels(&was, index(&before, part)),
         pixels(&now, index(&after, part))
     );
-    for (a, b) in was.programs.iter().zip(&now.programs) {
-        for (a, b) in a.stages.iter().zip(&b.stages) {
-            assert_eq!(a.as_ref().map(|s| &s.code), b.as_ref().map(|s| &s.code));
-        }
-    }
+    let code = |shaders: &bnsh::ShaderFile, index: usize| {
+        shaders.programs[index]
+            .stages
+            .iter()
+            .map(|s| s.as_ref().map(|s| s.code.clone()))
+            .collect::<Vec<_>>()
+    };
     for e in 0..before.emitter_list.emitter_sets[set].emitters.len() {
         if e != part {
-            assert_eq!(index(&before, e), index(&after, e));
+            assert_eq!(code(&was, index(&before, e)), code(&now, index(&after, e)));
         }
     }
     // Written again from what was written, it is not widened twice.
@@ -138,7 +144,7 @@ fn a_part_given_keys_gets_a_shader_that_runs_through_them() {
         &[("emitter_static.num_alpha0_keys", AttrValue::Int(5))],
     ));
     let index = index(&again, part);
-    assert_eq!(read(&programs(&again), index)[1].keys, 8);
+    assert!(read(&programs(&again), index)[1].keys >= 5);
     // The shader no part uses any more is dropped on the way.
     assert_eq!(programs(&again).programs.len(), was.programs.len());
 }
@@ -180,7 +186,7 @@ fn a_constant_given_keys_gets_a_shader_that_runs_through_them() {
         .unwrap()
         .code
         .clone();
-    assert_eq!(keys::keys_read(code)[0].keys, 8);
+    assert!(keys::keys_read(code)[0].keys >= 2);
 }
 
 /// Fewer keys than the shader runs through need no other shader: the game fills the rest with

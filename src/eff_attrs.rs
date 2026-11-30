@@ -473,6 +473,33 @@ macro_rules! cmb {
     };
 }
 
+/// A combiner byte shown as named choices; `wide` ones are absent from the version-36 layout.
+macro_rules! cmb_en {
+    ($g:expr, $id:expr, $label:expr, $doc:expr, $names:expr, $f:ident) => {
+        Attr {
+            id: $id,
+            group: $g,
+            label: $label,
+            doc: $doc,
+            kind: AttrKind::Enum($names),
+            ..cmb!($g, $id, $label, $doc, $f)
+        }
+    };
+}
+
+macro_rules! cmb_wide_en {
+    ($g:expr, $id:expr, $label:expr, $doc:expr, $names:expr, $f:ident) => {
+        Attr {
+            id: $id,
+            group: $g,
+            label: $label,
+            doc: $doc,
+            kind: AttrKind::Enum($names),
+            ..cmb_wide!($g, $id, $label, $doc, $f)
+        }
+    };
+}
+
 macro_rules! cmb_fg {
     ($g:expr, $id:expr, $label:expr, $doc:expr, $f:ident) => {
         Attr {
@@ -571,6 +598,48 @@ pub const COLOR_TYPES: &[&str] = &[
 /// How a part mixes with what is behind it, as eff_wgpu's renderer reads the value
 /// (`Blend::from_type`, src/render.rs).
 pub const BLEND_TYPES: &[&str] = &["Normal", "Add", "Subtract", "Multiply", "Screen"];
+/// How the colour inputs make the pixel's colour (ColorCombinerProcess), as the game's pixel
+/// shaders compute it.
+pub const COLOUR_PROCESSES: &[&str] = &[
+    "Colour",
+    "Texture times colour",
+    "Texture blends the two colours",
+    "Texture times colour, plus second colour",
+];
+/// How the opacity inputs make the pixel's opacity (AlphaCombinerProcess).
+pub const ALPHA_PROCESSES: &[&str] = &[
+    "Texture times opacity",
+    "Texture times both opacities",
+    "Texture plus opacity, cut off",
+    "Texture above opacity, times second opacity",
+    "Texture above opacity, sharp, times second opacity",
+];
+/// What a texture's colour term is (TexColorKInputType, PrimitiveColorInputType).
+pub const COLOUR_INPUTS: &[&str] = &[
+    "Colour",
+    "White",
+    "Inverted colour",
+    "Alpha",
+    "Inverted alpha",
+];
+/// What a texture's opacity term is (TexAlphaKInputType, PrimitiveAlphaInputType).
+pub const ALPHA_INPUTS: &[&str] = &["Alpha", "Red", "Opaque", "Inverted alpha", "Inverted red"];
+/// How texture 2 or 3 joins the textures before it.
+pub const TEXTURE_BLENDS: &[&str] = &["Multiply", "Add", "Subtract"];
+/// ShaderType.
+pub const SHADER_TYPES: &[&str] = &["Normal", "Refraction", "Distortion"];
+/// How a particle is turned, as the vertex half compiled for each value does it
+/// (eff_shadergen `vertex::gen`, the billboard basis).
+pub const BILLBOARD_TYPES: &[&str] = &[
+    "Face the camera",
+    "Face the camera's position",
+    "Upright, turned toward the camera",
+    "Flat, upright",
+    "Flat, lying down",
+    "Along their motion",
+    "Flat along their motion",
+    "Upright, turned with the camera",
+];
 /// How a texture is sampled: eff_wgpu's renderer samples the nearest pixel for any value but 0
 /// (`make_sampler`, src/render.rs).
 pub const FILTER_MODES: &[&str] = &["Smooth", "Sharp pixels"];
@@ -1392,11 +1461,13 @@ fn particle() -> Vec<Attr> {
             "Trimming",
             particle_data.is_triming
         ),
-        it!(
+        en!(
             G_PARTICLE,
             "particle_data.billboard_type",
             "Billboard type",
-            "How each particle turns toward the camera",
+            "How each particle turns toward the camera. The part gets a shader built for it when \
+             the file is written.",
+            BILLBOARD_TYPES,
             particle_data.billboard_type
         ),
         it!(
@@ -1712,7 +1783,7 @@ fn velocity_color_scale() -> Vec<Attr> {
         fl!(G_PTCL_SCALE, "particle_scale.scale_random_z", "Scale random Z", "Base scale randomness", 0.01, particle_scale.scale_random_z),
         fg!(G_PTCL_SCALE, "particle_scale.enable_scaling_by_camera_dist_near", "Scale by camera (near)", "Whether to enable near camera distance scaling", particle_scale.enable_scaling_by_camera_dist_near),
         fg!(G_PTCL_SCALE, "particle_scale.enable_scaling_by_camera_dist_far", "Scale by camera (far)", "Whether to enable far camera distance scaling", particle_scale.enable_scaling_by_camera_dist_far),
-        fg!(G_PTCL_SCALE, "particle_scale.enable_add_scale_y", "Add scale Y", "Y velocity scaling", particle_scale.enable_add_scale_y),
+        fg!(G_PTCL_SCALE, "particle_scale.enable_add_scale_y", "Stretch with speed", "Particles stretch along their motion, longer the faster they go. The part gets a shader built for it when the file is written.", particle_scale.enable_add_scale_y),
         fg!(G_PTCL_SCALE, "particle_scale.enable_link_fovy_to_scale_value", "Link FOV to scale", "Relate angle of view to scale restrictions", particle_scale.enable_link_fovy_to_scale_value),
         fl!(G_PTCL_SCALE, "particle_scale.scale_min", "Scale limit near", "Particle scaling limit distance (near)", 0.01, particle_scale.scale_min),
         fl!(G_PTCL_SCALE, "particle_scale.scale_max", "Scale limit far", "Particle scaling limit distance (far)", 0.01, particle_scale.scale_max),
@@ -1917,8 +1988,9 @@ fn rotation_and_motion() -> Vec<Attr> {
         fl!(
             G_MOTION,
             "emitter_static.add_vel_to_scale",
-            "Add velocity to scale",
-            "Stored with the part. What it changes has not been worked out yet.",
+            "Velocity stretch",
+            "How far a particle stretches along its motion for its speed, with Stretch with \
+             speed on",
             0.01,
             emitter_static.add_vel_to_scale
         ),
@@ -2355,32 +2427,36 @@ fn render_and_combiner() -> Vec<Attr> {
             0.01,
             emitter_static.soft_particle_volume
         ),
-        cmb!(
+        cmb_en!(
             G_COMBINER,
             "combiner.color_combiner_process",
             "Colour process",
-            "How the colour inputs are combined",
+            "How the textures, the colours over life and the vertex colour make each pixel's colour. Changing it gives the part a shader built for it",
+            COLOUR_PROCESSES,
             color_combiner_process
         ),
-        cmb!(
+        cmb_en!(
             G_COMBINER,
             "combiner.alpha_combiner_process",
-            "Alpha process",
-            "How the opacity inputs are combined",
+            "Opacity process",
+            "How the textures and the opacities over life make each pixel's opacity. Changing it gives the part a shader built for it",
+            ALPHA_PROCESSES,
             alpha_combiner_process
         ),
-        cmb_fg!(
+        cmb_en!(
             G_COMBINER,
             "combiner.texture1_color_blend",
-            "Blend texture 1 colour",
-            "Combines the texture1 colour with the colour in the top row",
+            "Texture 2 colour blend",
+            "How texture 2's colour joins the textures before it",
+            TEXTURE_BLENDS,
             texture1_color_blend
         ),
-        cmb_fg!(
+        cmb_en!(
             G_COMBINER,
             "combiner.texture2_color_blend",
-            "Blend texture 2 colour",
-            "Combines the texture2 colour with the colour in the top row",
+            "Texture 3 colour blend",
+            "How texture 3's colour joins the textures before it",
+            TEXTURE_BLENDS,
             texture2_color_blend
         ),
         cmb_fg!(
@@ -2390,18 +2466,20 @@ fn render_and_combiner() -> Vec<Attr> {
             "Combines the primitive colour with the colour in the top row",
             primitive_color_blend
         ),
-        cmb_fg!(
+        cmb_en!(
             G_COMBINER,
             "combiner.texture1_alpha_blend",
-            "Blend texture 1 alpha",
-            "Combines the texture1 alpha with the alpha in the top row",
+            "Texture 2 opacity blend",
+            "How texture 2's opacity joins the textures before it",
+            TEXTURE_BLENDS,
             texture1_alpha_blend
         ),
-        cmb_fg!(
+        cmb_en!(
             G_COMBINER,
             "combiner.texture2_alpha_blend",
-            "Blend texture 2 alpha",
-            "Combines the texture2 alpha with the alpha in the top row",
+            "Texture 3 opacity blend",
+            "How texture 3's opacity joins the textures before it",
+            TEXTURE_BLENDS,
             texture2_alpha_blend
         ),
         cmb_fg!(
@@ -2411,67 +2489,76 @@ fn render_and_combiner() -> Vec<Attr> {
             "Combines the primitive alpha with the alpha in the top row",
             primitive_alpha_blend
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_color0_input_type",
-            "Texture colour 0 input",
-            "Texture colour 0 input type",
+            "Texture 1 colour input",
+            "Which channels of texture 1 give its colour",
+            COLOUR_INPUTS,
             tex_color0_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_color1_input_type",
-            "Texture colour 1 input",
-            "Texture colour 1 input type",
+            "Texture 2 colour input",
+            "Which channels of texture 2 give its colour",
+            COLOUR_INPUTS,
             tex_color1_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_color2_input_type",
-            "Texture colour 2 input",
-            "Texture colour 2 input type",
+            "Texture 3 colour input",
+            "Which channels of texture 3 give its colour",
+            COLOUR_INPUTS,
             tex_color2_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_alpha0_input_type",
-            "Texture alpha 0 input",
-            "Texture alpha 0 input type",
+            "Texture 1 opacity input",
+            "Which channel of texture 1 gives its opacity",
+            ALPHA_INPUTS,
             tex_alpha0_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_alpha1_input_type",
-            "Texture alpha 1 input",
-            "Texture alpha 1 input type",
+            "Texture 2 opacity input",
+            "Which channel of texture 2 gives its opacity",
+            ALPHA_INPUTS,
             tex_alpha1_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.tex_alpha2_input_type",
-            "Texture alpha 2 input",
-            "Texture alpha 2 input type",
+            "Texture 3 opacity input",
+            "Which channel of texture 3 gives its opacity",
+            ALPHA_INPUTS,
             tex_alpha2_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.primitive_color_input_type",
-            "Primitive colour input",
-            "Primitive colour input type",
+            "Vertex colour input",
+            "Which channels of the model's vertex colour tint the part",
+            COLOUR_INPUTS,
             primitive_color_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.primitive_alpha_input_type",
-            "Primitive alpha input",
-            "Primitive alpha input type",
+            "Vertex opacity input",
+            "Which channel of the model's vertex colour gives opacity",
+            ALPHA_INPUTS,
             primitive_alpha_input_type
         ),
-        cmb_wide!(
+        cmb_wide_en!(
             G_COMBINER,
             "combiner.shader_type",
             "Shader type",
-            "The kind of shader that draws the part",
+            "Normal draws the part; refraction bends what is behind it; distortion warps its own texture",
+            SHADER_TYPES,
             shader_type
         ),
         cmb_wide!(

@@ -1213,9 +1213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eff_shadergen"
+version = "0.1.0"
+dependencies = [
+ "eff_wgpu",
+ "effect_library",
+]
+
+[[package]]
 name = "eff_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/eff_wgpu?rev=f0979b522a83251ea10a59707e7d342213e24b53#f0979b522a83251ea10a59707e7d342213e24b53"
+source = "git+https://github.com/Common-Leap/eff_wgpu?rev=cfe493ec71141fc6bf26546505ffde4bbb68b89c#cfe493ec71141fc6bf26546505ffde4bbb68b89c"
 dependencies = [
  "binrw 0.15.2",
  "bntx",
@@ -5861,6 +5869,7 @@ dependencies = [
  "binrw 0.15.2",
  "bntx",
  "dirs",
+ "eff_shadergen",
  "eff_wgpu",
  "effect_library",
  "eframe",

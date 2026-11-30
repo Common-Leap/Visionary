@@ -49,6 +49,16 @@ pub fn rebuild_eff_bytes_resolving(
     eff: &EffMod,
     resolve_donor: &dyn Fn(&str) -> Option<std::path::PathBuf>,
 ) -> Result<Vec<u8>> {
+    rebuild_eff_bytes_reporting(src_bytes, eff, resolve_donor).map(|(bytes, _)| bytes)
+}
+
+/// [`rebuild_eff_bytes_resolving`] with what the build changed on the way: each `shader:` line
+/// names a part that keeps its own shader, and why.
+pub fn rebuild_eff_bytes_reporting(
+    src_bytes: &[u8],
+    eff: &EffMod,
+    resolve_donor: &dyn Fn(&str) -> Option<std::path::PathBuf>,
+) -> Result<(Vec<u8>, Vec<String>)> {
     rebuild_eff_bytes_filtered(src_bytes, eff, resolve_donor, |_| true)
 }
 
@@ -69,6 +79,7 @@ pub fn rebuild_eff_bytes_for_slot(
         None => op.one_slot_slots.is_empty(),
         Some(s) => op.one_slot_slots.is_empty() || op.one_slot_slots.contains(&s),
     })
+    .map(|(bytes, _)| bytes)
 }
 
 /// Authored edits to bake into the carrier's cloned entries.
@@ -394,6 +405,7 @@ pub fn rebuild_runtime_carrier_eff_bytes_resolving(
             .as_mut()
             .context("carrier has no ptcl section — cannot apply authored edits")?;
         let mut rekeyed = std::collections::BTreeSet::new();
+        let before = crate::eff_rebuild::before(ptcl);
         for entry in authored {
             let idx = ptcl
                 .emitter_list
@@ -426,7 +438,14 @@ pub fn rebuild_runtime_carrier_eff_bytes_resolving(
                 }
             }
         }
+        // Shaders built for the edited settings first; key tables a rebuilt shader already
+        // runs through need no widening.
+        let rebuilt = crate::eff_rebuild::rebuild(ptcl, &before, warnings)?;
         crate::eff_keys::widen(ptcl, &rekeyed, warnings)?;
+        // The programs the rebuilt parts drew with before are dropped if nothing else uses them.
+        if rebuilt {
+            compact_shader_containers(&mut carrier)?;
+        }
     }
 
     crate::model_import::apply(carrier.ptcl_file.as_mut(), models, warnings)?;
@@ -434,7 +453,8 @@ pub fn rebuild_runtime_carrier_eff_bytes_resolving(
     // Removals last: the swaps that moved emitters off these textures have now been applied.
     apply_texture_removals(&mut carrier, removed_textures, warnings)?;
 
-    let bytes = save_keeping_source(carrier_bytes, &mut carrier)?;
+    let bytes =
+        crate::eff_rebuild::keep_pool_slack(save_keeping_source(carrier_bytes, &mut carrier)?);
     refuse_invalid(bytes, "live carrier")
 }
 
@@ -1435,7 +1455,7 @@ fn rebuild_eff_bytes_filtered(
     eff: &EffMod,
     resolve_donor: &dyn Fn(&str) -> Option<std::path::PathBuf>,
     keep: impl Fn(&TransplantOp) -> bool,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, Vec<String>)> {
     let mut namco = effect_library::NamcoEffectFile::load(src_bytes)
         .context("effect_library failed to parse the source .eff")?;
     let destination_is_fighter = eff
@@ -1544,13 +1564,18 @@ fn rebuild_eff_bytes_filtered(
             .as_mut()
             .ok_or_else(|| anyhow!("source .eff has no embedded PTCL"))?;
         let mut rekeyed = std::collections::BTreeSet::new();
+        let before = crate::eff_rebuild::before(ptcl);
         for edit in &eff.authored {
             let set = apply_authored(ptcl, edit)?;
             if crate::eff_keys::changes_keys(edit) {
                 rekeyed.insert(set);
             }
         }
+        let rebuilt = crate::eff_rebuild::rebuild(ptcl, &before, &mut warnings)?;
         crate::eff_keys::widen(ptcl, &rekeyed, &mut warnings)?;
+        if rebuilt {
+            compact_shader_containers(&mut namco)?;
+        }
     }
     // Spawn structure last of the eff's own edits: it resolves emitter sets by name, so every
     // set a transplant was going to add is in place by now.
@@ -1566,8 +1591,8 @@ fn rebuild_eff_bytes_filtered(
     for warning in &warnings {
         eprintln!("[EFF-EXPORT] warning: {warning}");
     }
-    let bytes = save_keeping_source(src_bytes, &mut namco)?;
-    refuse_invalid(bytes, "eff export")
+    let bytes = crate::eff_rebuild::keep_pool_slack(save_keeping_source(src_bytes, &mut namco)?);
+    Ok((refuse_invalid(bytes, "eff export")?, warnings))
 }
 
 /// Refuse to hand the game a file that breaks an invariant every game file keeps.

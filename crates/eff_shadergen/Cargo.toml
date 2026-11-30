@@ -1,0 +1,13 @@
+[package]
+name = "eff_shadergen"
+version = "0.1.0"
+edition = "2021"
+description = "Builds Smash Ultimate effect shaders (Maxwell vertex and pixel halves) from emitter settings"
+publish = false
+
+[dependencies]
+effect_library = "1.1.4"
+eff_wgpu = { git = "https://github.com/Common-Leap/eff_wgpu", rev = "cfe493ec71141fc6bf26546505ffde4bbb68b89c" }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
