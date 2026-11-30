@@ -22917,14 +22917,73 @@ impl VisionaryApp {
                                 }
                                 ui.end_row();
 
+                                // Per axis is LAST_EFFECT_SET_SCALE_W after the spawn: the game
+                                // reads up to three numbers as X, Y, Z (an axis left out is 0) and
+                                // sets them with EffectModule::set_scale_last in Scale's place, so
+                                // the row shows one or the other.
                                 ui.label("Scale");
-                                changed |= ui
-                                    .add(egui::DragValue::new(&mut ec.scale).speed(0.02))
-                                    .changed();
-                                if let Some(p) = &pristine {
-                                    orig_if(p.scale == ec.scale, ui, format!("orig {:.2}", p.scale));
-                                } else {
-                                    ui.label("");
+                                ui.horizontal(|ui| {
+                                    let mut per_axis = ec.scale_w.is_some();
+                                    match ec.scale_w.as_mut() {
+                                        None => {
+                                            changed |= ui
+                                                .add(egui::DragValue::new(&mut ec.scale).speed(0.02))
+                                                .changed();
+                                        }
+                                        Some(values) => {
+                                            let mut xyz = axis_values(values);
+                                            let mut edited = false;
+                                            for (value, (axis, hover)) in xyz.iter_mut().zip(AXIS_SCALE_HOVERS) {
+                                                edited |= ui
+                                                    .add(
+                                                        egui::DragValue::new(value)
+                                                            .speed(0.02)
+                                                            .prefix(format!("{axis} ")),
+                                                    )
+                                                    .on_hover_text(hover)
+                                                    .changed();
+                                            }
+                                            if edited {
+                                                *values = xyz.to_vec();
+                                                changed = true;
+                                                respawn_needed = true;
+                                            }
+                                        }
+                                    }
+                                    if ui
+                                        .toggle_value(&mut per_axis, "Per axis")
+                                        .on_hover_text(
+                                            "Scale X, Y and Z separately. Off keeps one size for all three",
+                                        )
+                                        .changed()
+                                    {
+                                        match per_axis {
+                                            true => ec.scale_w = Some(vec![ec.scale; 3]),
+                                            false => {
+                                                if let Some(values) = ec.scale_w.take() {
+                                                    ec.scale = axis_values(&values)[0];
+                                                }
+                                            }
+                                        }
+                                        changed = true;
+                                        respawn_needed = true;
+                                    }
+                                });
+                                match &pristine {
+                                    Some(p) => {
+                                        let same = p.scale == ec.scale && p.scale_w == ec.scale_w;
+                                        let was = match p.scale_w.as_deref() {
+                                            Some(values) => {
+                                                let [x, y, z] = axis_values(values);
+                                                format!("orig X {x:.2} · Y {y:.2} · Z {z:.2}")
+                                            }
+                                            None => format!("orig {:.2}", p.scale),
+                                        };
+                                        orig_if(same, ui, was)
+                                    }
+                                    None => {
+                                        ui.label("");
+                                    }
                                 }
                                 ui.end_row();
 
@@ -23250,59 +23309,6 @@ impl VisionaryApp {
                                     ui.end_row();
                                 }
 
-                                // LAST_EFFECT_SET_SCALE_W: the game reads up to three numbers as
-                                // X, Y, Z (an axis left out is 0) and sets the effect's scale to
-                                // them with EffectModule::set_scale_last, in place of Scale.
-                                if ec.scale_w.is_some() || show_advanced {
-                                ui.label("Scale by axis");
-                                    ui.horizontal(|ui| {
-                                        let mut on = ec.scale_w.is_some();
-                                        if ui
-                                            .checkbox(&mut on, "")
-                                            .on_hover_text(
-                                                "Stretch the effect along X, Y and Z on their own, in place of Scale",
-                                            )
-                                            .changed()
-                                        {
-                                            ec.scale_w = on.then_some(vec![ec.scale; 3]);
-                                            changed = true;
-                                            respawn_needed = true;
-                                        }
-                                        if let Some(values) = ec.scale_w.as_mut() {
-                                            let mut xyz = axis_values(values);
-                                            let mut edited = false;
-                                            for (value, axis) in xyz.iter_mut().zip(["X", "Y", "Z"]) {
-                                                edited |= ui
-                                                    .add(
-                                                        egui::DragValue::new(value)
-                                                            .speed(0.02)
-                                                            .prefix(format!("{axis} ")),
-                                                    )
-                                                    .changed();
-                                            }
-                                            if edited {
-                                                *values = xyz.to_vec();
-                                                changed = true;
-                                                respawn_needed = true;
-                                            }
-                                        }
-                                    });
-                                    match pristine.as_ref().map(|p| p.scale_w.as_deref()) {
-                                        Some(Some(values)) => {
-                                            let [x, y, z] = axis_values(values);
-                                            orig_if(
-                                                ec.scale_w.as_deref() == Some(values),
-                                                ui,
-                                                format!("orig X {x:.2} · Y {y:.2} · Z {z:.2}"),
-                                            )
-                                        }
-                                        Some(None) => orig_if(ec.scale_w.is_none(), ui, "orig off".to_string()),
-                                        None => {
-                                            ui.label("");
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
                                 // The optional spawn settings above show once they are on;
                                 // this turns one on.
                                 if !show_advanced {
@@ -23310,7 +23316,6 @@ impl VisionaryApp {
                                         ("Effect rate", ec.rate.is_none()),
                                         ("Colour", ec.tint.is_none()),
                                         ("Opacity", ec.alpha.is_none()),
-                                        ("Scale by axis", ec.scale_w.is_none()),
                                     ]
                                     .into_iter()
                                     .filter_map(|(name, off)| off.then_some(name))
@@ -23330,8 +23335,7 @@ impl VisionaryApp {
                                                             );
                                                             ec.tint = Some([shown[0], shown[1], shown[2]]);
                                                         }
-                                                        "Opacity" => ec.alpha = Some(1.0),
-                                                        _ => ec.scale_w = Some(vec![ec.scale; 3]),
+                                                        _ => ec.alpha = Some(1.0),
                                                     }
                                                     changed = true;
                                                     respawn_needed = true;
@@ -23340,7 +23344,7 @@ impl VisionaryApp {
                                             }
                                         })
                                         .response
-                                        .on_hover_text("Effect rate, colour, opacity or scale by axis for this one spawn");
+                                        .on_hover_text("Effect rate, colour or opacity for this one spawn");
                                         ui.end_row();
                                     }
                                 }
@@ -43919,6 +43923,25 @@ fn effect_size(ec: &crate::data::EffectCall) -> glam::Vec3 {
         None => glam::Vec3::splat(ec.scale.max(0.01)),
     }
 }
+
+/// What each per-axis scale stretches, for the Scale row's hover text.
+const AXIS_SCALE_HOVERS: [(&str, &str); 3] = [
+    (
+        "X",
+        "Along the effect's own X, turned with its Rotation and the bone. Flat particles that \
+         face the camera get wider, along their own width as they spin",
+    ),
+    (
+        "Y",
+        "Along the effect's own Y, turned with its Rotation and the bone. Flat particles that \
+         face the camera get taller, along their own height as they spin",
+    ),
+    (
+        "Z",
+        "Along the effect's own Z, turned with its Rotation and the bone. Moves particles that \
+         spread in depth; flat particles that face the camera do not change",
+    ),
+];
 
 /// The X, Y and Z a `LAST_EFFECT_SET_SCALE_W` call sets: the game reads up to three numbers
 /// and takes an axis left out as 0 (sv_animcmd::LAST_EFFECT_SET_SCALE_W, 13.0.4 and 13.0.5).
