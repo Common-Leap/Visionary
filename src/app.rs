@@ -23001,14 +23001,7 @@ impl VisionaryApp {
                                         {
                                             changed = true;
                                             respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
-                                    }
+                                        }                                    }
                                 });
                                 match pristine.as_ref().map(|p| p.rate) {
                                     Some(Some(rate)) => orig_if(ec.rate == Some(rate), ui, format!("orig {rate:.2}")),
@@ -23046,14 +23039,7 @@ impl VisionaryApp {
                                         {
                                             changed = true;
                                             respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
-                                    }
+                                        }                                    }
                                 });
                                 match pristine.as_ref().map(|p| p.camera_offset) {
                                     Some(Some(offset)) => orig_if(ec.camera_offset == Some(offset), ui, format!("orig {offset:.3}")),
@@ -23094,14 +23080,7 @@ impl VisionaryApp {
                                         {
                                             changed = true;
                                             respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
-                                    }
+                                        }                                    }
                                 });
                                 match pristine.as_ref().map(|p| p.work_int.as_deref()) {
                                     Some(Some(work)) => orig_if(ec.work_int.as_deref() == Some(work), ui, format!("orig {work}")),
@@ -23155,6 +23134,13 @@ impl VisionaryApp {
                                             respawn_needed = true;
                                         }
                                     } else {
+                                        let why = if shown == [1.0; 4] {
+                                            "The effect's own colours"
+                                        } else if crate::effect_colour::spawn_colour(ec).is_some() {
+                                            "The colour the spawn sets"
+                                        } else {
+                                            "The fighter's arc colour"
+                                        };
                                         egui::widgets::color_picker::show_color(
                                             ui,
                                             egui::Rgba::from_rgb(
@@ -23163,19 +23149,8 @@ impl VisionaryApp {
                                                 shown[2].clamp(0.0, 1.0),
                                             ),
                                             egui::vec2(16.0, 16.0),
-                                        );
-                                        let why = if shown == [1.0; 4] {
-                                            "effect's own".to_owned()
-                                        } else if crate::effect_colour::spawn_colour(ec).is_some() {
-                                            "set by the spawn".to_owned()
-                                        } else {
-                                            "fighter's arc colour".to_owned()
-                                        };
-                                        ui.label(
-                                            egui::RichText::new(why)
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
+                                        )
+                                        .on_hover_text(why);
                                     }
                                 });
                                 match pristine.as_ref().map(|p| p.tint) {
@@ -23212,14 +23187,7 @@ impl VisionaryApp {
                                         if crate::ui::colour_field(ui, "particle_tint", tint) {
                                             changed = true;
                                             respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
-                                    }
+                                        }                                    }
                                 });
                                 match pristine.as_ref().map(|p| p.particle_tint) {
                                     Some(Some(was)) => orig_if(ec.particle_tint == Some(was),
@@ -23257,14 +23225,7 @@ impl VisionaryApp {
                                         {
                                             changed = true;
                                             respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
-                                    }
+                                        }                                    }
                                 });
                                 match pristine.as_ref().map(|p| p.alpha) {
                                     Some(Some(was)) => orig_if(ec.alpha == Some(was), ui, format!("orig {was:.3}")),
@@ -23275,75 +23236,57 @@ impl VisionaryApp {
                                 }
                                 ui.end_row();
 
-                                if show_advanced {
-                                // Native dynamic-arity scale-W — the game reads one, two, or
-                                // three Lua values. Keep that count visible and editable rather
-                                // than padding a one-value dump into a different call shape.
-                                ui.label("Scale W");
+                                // LAST_EFFECT_SET_SCALE_W: the game reads up to three numbers as
+                                // X, Y, Z (an axis left out is 0) and sets the effect's scale to
+                                // them with EffectModule::set_scale_last, in place of Scale.
+                                ui.label("Scale by axis");
                                 ui.horizontal(|ui| {
                                     let mut on = ec.scale_w.is_some();
                                     if ui
                                         .checkbox(&mut on, "")
                                         .on_hover_text(
-                                            "Set the last effect's W scale. The native call accepts one to three values; + and - preserve the Lua-stack arity.",
+                                            "Stretch the effect along X, Y and Z on their own, in place of Scale",
                                         )
                                         .changed()
                                     {
-                                        ec.scale_w = on.then_some(vec![1.0]);
+                                        ec.scale_w = on.then_some(vec![ec.scale; 3]);
                                         changed = true;
                                         respawn_needed = true;
                                     }
                                     if let Some(values) = ec.scale_w.as_mut() {
-                                        for value in values.iter_mut() {
-                                            if ui
-                                                .add(egui::DragValue::new(value).speed(0.01))
-                                                .changed()
-                                            {
-                                                changed = true;
-                                                respawn_needed = true;
-                                            }
+                                        let mut xyz = axis_values(values);
+                                        let mut edited = false;
+                                        for (value, axis) in xyz.iter_mut().zip(["X", "Y", "Z"]) {
+                                            edited |= ui
+                                                .add(
+                                                    egui::DragValue::new(value)
+                                                        .speed(0.02)
+                                                        .prefix(format!("{axis} ")),
+                                                )
+                                                .changed();
                                         }
-                                        if values.len() < 3
-                                            && ui.small_button("+").on_hover_text("Add one native scale-W value").clicked()
-                                        {
-                                            values.push(1.0);
+                                        if edited {
+                                            *values = xyz.to_vec();
                                             changed = true;
                                             respawn_needed = true;
                                         }
-                                        if values.len() > 1
-                                            && ui.small_button("-").on_hover_text("Remove the last native scale-W value").clicked()
-                                        {
-                                            values.pop();
-                                            changed = true;
-                                            respawn_needed = true;
-                                        }
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("(as the game has it)")
-                                                .small()
-                                                .color(egui::Color32::GRAY),
-                                        );
                                     }
                                 });
                                 match pristine.as_ref().map(|p| p.scale_w.as_deref()) {
-                                    Some(Some(values)) => orig_if(ec.scale_w.as_deref() == Some(values),
-                                        ui,
-                                        format!(
-                                            "orig [{}]",
-                                            values
-                                                .iter()
-                                                .map(|value| format!("{value:.3}"))
-                                                .collect::<Vec<_>>()
-                                                .join(" ")
-                                        ),
-                                    ),
-                                    Some(None) => orig_if(ec.scale_w.is_none(), ui, "orig none".to_string()),
+                                    Some(Some(values)) => {
+                                        let [x, y, z] = axis_values(values);
+                                        orig_if(
+                                            ec.scale_w.as_deref() == Some(values),
+                                            ui,
+                                            format!("orig X {x:.2} · Y {y:.2} · Z {z:.2}"),
+                                        )
+                                    }
+                                    Some(None) => orig_if(ec.scale_w.is_none(), ui, "orig off".to_string()),
                                     None => {
                                         ui.label("");
                                     }
                                 }
                                 ui.end_row();
-                            }
                             }
 
                             // One-shot effects have no meaningful "end" (they play their own
@@ -23394,21 +23337,7 @@ impl VisionaryApp {
                                         if end_changed {
                                             ec.active_end = ec.active_end.max(ec.active_start);
                                         }
-                                        changed |= end_changed;
-                                    } else {
-                                        ui.label(
-                                            egui::RichText::new("plays to its end")
-                                            .small()
-                                            .color(egui::Color32::GRAY),
-                                        );
-                                    }
-                                } else {
-                                    ui.label(
-                                        egui::RichText::new("(plays once)")
-                                            .small()
-                                            .color(egui::Color32::GRAY),
-                                    );
-                                }
+                                        changed |= end_changed;                                    }                                }
                             });
                             if let Some(p) = &pristine {
                                 if p.follows_bone {
@@ -43910,7 +43839,7 @@ fn effect_placement(
         bone
     };
     let turn = glam::Mat4::from_scale_rotation_translation(
-        glam::Vec3::splat(ec.scale.max(0.01)),
+        effect_size(ec),
         effect_rotation(euler),
         glam::Vec3::ZERO,
     );
@@ -43921,6 +43850,21 @@ fn effect_placement(
     } else {
         bone * glam::Mat4::from_translation(offset) * turn
     }
+}
+
+/// The size an effect call spawns at: Scale on every axis, or its Scale by axis
+/// (`LAST_EFFECT_SET_SCALE_W`), which the game sets in Scale's place.
+fn effect_size(ec: &crate::data::EffectCall) -> glam::Vec3 {
+    match &ec.scale_w {
+        Some(values) => glam::Vec3::from(axis_values(values)).max(glam::Vec3::splat(0.0001)),
+        None => glam::Vec3::splat(ec.scale.max(0.01)),
+    }
+}
+
+/// The X, Y and Z a `LAST_EFFECT_SET_SCALE_W` call sets: the game reads up to three numbers
+/// and takes an axis left out as 0 (sv_animcmd::LAST_EFFECT_SET_SCALE_W, 13.0.4 and 13.0.5).
+fn axis_values(values: &[f32]) -> [f32; 3] {
+    [0, 1, 2].map(|k| values.get(k).copied().unwrap_or(0.0))
 }
 
 /// An effect call's rotation in the script's own order, degrees about X, Y and Z.
@@ -44025,6 +43969,40 @@ mod effect_placement_tests {
         let down = rot.transform_vector3(glam::Vec3::new(0.0, -3.0, 0.0));
         let at = placed.w_axis.truncate() - rot.w_axis.truncate();
         assert!((at - down).length() < 1e-3, "{at} against {down}");
+    }
+    /// Scale by axis (`LAST_EFFECT_SET_SCALE_W`) sizes the effect in Scale's place, each axis
+    /// on its own, and an axis the script leaves out is 0, as the game reads it. It is written
+    /// back as a script line after the spawn with all three numbers.
+    #[test]
+    fn scale_by_axis_replaces_scale_one_axis_at_a_time() {
+        let source = "unsafe extern \"C\" fn effect_attack11(agent: &mut L2CAgentBase) {\n\
+            frame(agent.lua_state_agent, 2.0);\n\
+            if macros::is_excute(agent) {\n\
+            macros::EFFECT(agent, Hash40::new(\"sys_attack_line\"), Hash40::new(\"top\"), 0, 8, 0, 0, 0, 0, 2.0, 0, 0, 0, 0, 0, 0, false);\n\
+            }\n}\n";
+        let mut calls = crate::acmd::parse_effect_script(source).to_effect_calls();
+        let ec = &mut calls[0];
+        let size = |ec: &crate::data::EffectCall| {
+            let (scale, _, _) =
+                super::effect_placement(ec, glam::Mat4::IDENTITY, 1.0, [0.0; 3], [0.0; 3])
+                    .to_scale_rotation_translation();
+            scale
+        };
+        assert!((size(ec) - glam::Vec3::splat(2.0)).length() < 1e-5);
+        ec.scale_w = Some(vec![1.0, 4.0, 0.5]);
+        assert!(
+            (size(ec) - glam::Vec3::new(1.0, 4.0, 0.5)).length() < 1e-5,
+            "{}",
+            size(ec)
+        );
+        assert_eq!(super::axis_values(&[3.0]), [3.0, 0.0, 0.0]);
+        let out = crate::acmd::preview_effect_fn(&calls, "attack11", &[], &Default::default());
+        assert!(
+            out.contains("visionary_last_effect_set_scale_w(agent, &[1.0, 4.0, 0.5])"),
+            "{out}"
+        );
+        let back = crate::acmd::parse_effect_script(&out).to_effect_calls();
+        assert_eq!(back[0].scale_w, Some(vec![1.0, 4.0, 0.5]));
     }
 }
 
