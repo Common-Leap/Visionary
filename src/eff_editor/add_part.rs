@@ -1415,6 +1415,7 @@ mod tests {
             alpha0_keys: Vec::new(),
             texture_index: None,
             shaders: Default::default(),
+            raw: Default::default(),
         };
         set_attr(&mut em, "particle_scale.scale_x", AttrValue::Float(scale));
         em

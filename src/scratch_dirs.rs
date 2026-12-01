@@ -169,21 +169,6 @@ pub fn app_storage_root() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("visionary"))
 }
 
-/// Unique temporary directory for EffectLibrary operations that need filesystem scratch space.
-pub fn app_scratch_dir(prefix: &str) -> anyhow::Result<tempfile::TempDir> {
-    let base = app_storage_root().join("scratch");
-    std::fs::create_dir_all(&base)?;
-    tempfile::Builder::new()
-        .prefix(prefix)
-        .tempdir_in(&base)
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "failed to create scratch directory in {}: {error} (set VISIONARY_CACHE_DIR to another disk)",
-                base.display()
-            )
-        })
-}
-
 /// Replace a file the running game may be reading: write a sibling, then rename it over the
 /// old one, so a reader sees the old file or the new one and never half of either.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

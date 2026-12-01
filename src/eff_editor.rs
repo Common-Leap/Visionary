@@ -141,6 +141,7 @@ impl EmitterSnapshot {
             alpha0_keys: self.alpha0_keys.clone(),
             texture_index: self.texture_index,
             shaders: self.shaders.clone(),
+            raw: Default::default(),
         }
     }
 }
@@ -8796,6 +8797,7 @@ mod tests {
             alpha0_keys: Vec::new(),
             texture_index: None,
             shaders: Default::default(),
+            raw: Default::default(),
         };
         // Slot 2 samples nothing (the all-ones id), slot 3 samples a texture.
         set_attr(&mut em, "sampler1.texture_id", AttrValue::UInt(u64::MAX));
@@ -9142,6 +9144,7 @@ mod tests {
             alpha0_keys: Vec::new(),
             texture_index: None,
             shaders: Default::default(),
+            raw: Default::default(),
         };
         // A blank emitter is all zeros; give the one value these tests tune a baseline of its
         // own so "put it back to 1.0" is genuinely a return to pristine.
@@ -11218,6 +11221,7 @@ mod tests {
             alpha0_keys: Vec::new(),
             texture_index: None,
             shaders: Default::default(),
+            raw: Default::default(),
         };
         //  0  A
         //  1    A1
@@ -11285,6 +11289,7 @@ mod tests {
             alpha0_keys: Vec::new(),
             texture_index: None,
             shaders: Default::default(),
+            raw: Default::default(),
         };
         // X, A(A1(A1a), A2), B. Nesting A under X must shift A's entire subtree.
         let mut list: Vec<_> = [0u8, 0, 1, 2, 1, 0].iter().map(|d| at(*d)).collect();

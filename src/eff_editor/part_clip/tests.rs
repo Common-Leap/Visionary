@@ -507,7 +507,7 @@ fn a_family_pastes_into_another_characters_file() {
     // Each draws with the shader it has in its own file.
     let program = |bytes: &[u8], set: &str, part: &str| {
         let file = effect_library::NamcoEffectFile::load(bytes).unwrap();
-        crate::eff_export::tests::part_program(&file, set, part)
+        eff_edit::test_support::part_program(&file, set, part)
     };
     let bayonetta = std::fs::read(root.join(BAYONETTA)).unwrap();
     let home = {

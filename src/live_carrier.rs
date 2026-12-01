@@ -15,12 +15,7 @@ use crate::mod_project::{
 /// An effect of a file, and its set.
 pub type Effect = (String, usize);
 
-/// A texture or a model of an effect file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asset<'a> {
-    Texture(&'a str),
-    Model(u64),
-}
+pub use eff_edit::export::Asset;
 
 /// One character's part of the carrier.
 #[derive(Default)]

@@ -6543,6 +6543,8 @@ impl VisionaryApp {
                 .or_default()
                 .push(mono);
         }
+        // The shared editor widgets (`eff_ui`) draw their icons from its icon font.
+        eff_ui::theme::add_fonts(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
 
         // Before anything touches the SD card — `clear_stale_live_state` just below is the
@@ -6550,6 +6552,9 @@ impl VisionaryApp {
         // Probing finds the standard install locations; portable emulator installs keep their
         // SD next to the executable and can only be found by being told.
         crate::scratch_dirs::set_emulator_sd_override(load_config_path(SD_ROOT_CONFIG_KEY));
+
+        // The effect libraries' scratch folders go where Visionary keeps its own.
+        eff_edit::scratch::set_base(crate::scratch_dirs::app_storage_root().join("scratch"));
 
         // Live edits must not survive a restart — see `clear_stale_live_state`.
         Self::clear_stale_live_state();

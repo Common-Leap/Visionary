@@ -14,6 +14,7 @@ fn part() -> EmitterDef {
         alpha0_keys: Vec::new(),
         texture_index: None,
         shaders: Default::default(),
+        raw: Default::default(),
     };
     let float = AttrValue::Float;
     set_attr(&mut em, "particle_color.color0_r", float(1.0));

@@ -1213,11 +1213,94 @@ dependencies = [
 ]
 
 [[package]]
+name = "eff_attrs"
+version = "0.1.0"
+dependencies = [
+ "effect_library",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "eff_edit"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "eff_attrs",
+ "eff_shadergen",
+ "eff_textures",
+ "eff_wgpu",
+ "effect_library",
+ "glam",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "eff_editor"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eff_attrs",
+ "eff_edit",
+ "eff_preview",
+ "eff_shadergen",
+ "eff_textures",
+ "eff_ui",
+ "eff_wgpu",
+ "effect_library",
+ "egui",
+ "egui-wgpu",
+ "glam",
+ "image",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "eff_preview"
+version = "0.1.0"
+dependencies = [
+ "eff_attrs",
+ "eff_edit",
+ "eff_wgpu",
+ "effect_library",
+ "glam",
+ "serde",
+ "ssbh_wgpu",
+ "wgpu",
+]
+
+[[package]]
 name = "eff_shadergen"
 version = "0.1.0"
 dependencies = [
  "eff_wgpu",
  "effect_library",
+]
+
+[[package]]
+name = "eff_textures"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "binrw 0.15.2",
+ "bntx",
+ "effect_library",
+ "image",
+ "image_dds",
+ "serde",
+]
+
+[[package]]
+name = "eff_ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
 ]
 
 [[package]]
@@ -5869,7 +5952,13 @@ dependencies = [
  "binrw 0.15.2",
  "bntx",
  "dirs",
+ "eff_attrs",
+ "eff_edit",
+ "eff_editor",
+ "eff_preview",
  "eff_shadergen",
+ "eff_textures",
+ "eff_ui",
  "eff_wgpu",
  "effect_library",
  "eframe",
