@@ -110,3 +110,9 @@ opt-level = 3
 
 [profile.dev]
 opt-level = 1
+
+# The format library's fixes for the files of vfx 20, 51 and 52 (Breath of the Wild, Tears of the
+# Kingdom, Wonder), on EffectLibraryRust's `newer-versions` branch until it is released. The
+# effect crates above need it.
+[patch.crates-io]
+effect_library = { path = "../EffectLibraryRust/crate" }
