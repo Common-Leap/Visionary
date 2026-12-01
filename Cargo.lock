@@ -1215,6 +1215,7 @@ dependencies = [
 [[package]]
 name = "eff_attrs"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "effect_library",
  "serde",
@@ -1224,6 +1225,7 @@ dependencies = [
 [[package]]
 name = "eff_edit"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1242,6 +1244,7 @@ dependencies = [
 [[package]]
 name = "eff_editor"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "anyhow",
  "eff_attrs",
@@ -1264,6 +1267,7 @@ dependencies = [
 [[package]]
 name = "eff_preview"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "eff_attrs",
  "eff_edit",
@@ -1278,6 +1282,7 @@ dependencies = [
 [[package]]
 name = "eff_shadergen"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "eff_wgpu",
  "effect_library",
@@ -1286,6 +1291,7 @@ dependencies = [
 [[package]]
 name = "eff_textures"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "anyhow",
  "binrw 0.15.2",
@@ -1299,6 +1305,7 @@ dependencies = [
 [[package]]
 name = "eff_ui"
 version = "0.1.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
 dependencies = [
  "egui",
 ]
@@ -1318,7 +1325,9 @@ dependencies = [
 
 [[package]]
 name = "effect_library"
-version = "1.1.4"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c03ee6e805720a5d743a802e7648fcc348d4f317d05f645726ba285570895229"
 dependencies = [
  "base64 0.21.7",
  "byteorder",
