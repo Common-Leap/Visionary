@@ -1215,7 +1215,7 @@ dependencies = [
 [[package]]
 name = "eff_attrs"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+source = "git+https://github.com/Common-Leap/eff_attrs?tag=v0.1.0#26ff0fa113e8135be67ce5d7c09332c5a56e89cb"
 dependencies = [
  "effect_library",
  "serde",
@@ -1225,7 +1225,7 @@ dependencies = [
 [[package]]
 name = "eff_edit"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+source = "git+https://github.com/Common-Leap/eff_edit?tag=v0.1.0#1d8d85c750e1d47cf6f070cac86541206e4babe2"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1243,8 +1243,8 @@ dependencies = [
 
 [[package]]
 name = "eff_editor"
-version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+version = "0.2.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.2.0#362edbc35da6c4b7c4d3cbb548954cf1facfc303"
 dependencies = [
  "anyhow",
  "eff_attrs",
@@ -1267,7 +1267,7 @@ dependencies = [
 [[package]]
 name = "eff_preview"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+source = "git+https://github.com/Common-Leap/eff_preview?tag=v0.1.0#0cef3e0b4d9bd8bdd0395604deff0e150f973d83"
 dependencies = [
  "eff_attrs",
  "eff_edit",
@@ -1282,7 +1282,7 @@ dependencies = [
 [[package]]
 name = "eff_shadergen"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+source = "git+https://github.com/Common-Leap/eff_shadergen?tag=v0.1.0#246e2cf3857e7e1406769b7d3e55b5116df47bc6"
 dependencies = [
  "eff_wgpu",
  "effect_library",
@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "eff_textures"
 version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+source = "git+https://github.com/Common-Leap/eff_textures?tag=v0.1.0#57143ab40b737e497082fe5d27fd345800ccbb7c"
 dependencies = [
  "anyhow",
  "binrw 0.15.2",
@@ -1304,8 +1304,8 @@ dependencies = [
 
 [[package]]
 name = "eff_ui"
-version = "0.1.0"
-source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.1.0#2e378d9bb4eec26427649a0c3307775d19792004"
+version = "0.2.0"
+source = "git+https://github.com/Common-Leap/effect-editor?tag=v0.2.0#362edbc35da6c4b7c4d3cbb548954cf1facfc303"
 dependencies = [
  "egui",
 ]
